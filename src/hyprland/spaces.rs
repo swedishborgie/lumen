@@ -1,0 +1,190 @@
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{ensure, Context, Result};
+use lumen_web::{Space, Spaces};
+use serde::Deserialize;
+
+pub(super) struct Desktop(PathBuf);
+
+#[derive(Deserialize)]
+struct Workspace {
+    id: i32,
+    name: String,
+    monitor: String,
+    windows: usize,
+}
+
+#[derive(Deserialize)]
+struct WorkspaceRef {
+    id: i32,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Monitor {
+    name: String,
+    active_workspace: WorkspaceRef,
+    special_workspace: WorkspaceRef,
+}
+
+impl Desktop {
+    pub(super) fn from_env() -> Result<Self> {
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("missing XDG_RUNTIME_DIR")?;
+        let instance = std::env::var("HYPRLAND_INSTANCE_SIGNATURE")?;
+        ensure!(
+            !instance.is_empty()
+                && instance
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+            "invalid Hyprland instance signature"
+        );
+        Ok(Self(
+            PathBuf::from(runtime)
+                .join("hypr")
+                .join(instance)
+                .join(".socket.sock"),
+        ))
+    }
+
+    fn request(&self, request: &str) -> Result<String> {
+        let mut socket = UnixStream::connect(&self.0).context("connect to Hyprland IPC")?;
+        socket.set_read_timeout(Some(Duration::from_millis(500)))?;
+        socket.set_write_timeout(Some(Duration::from_millis(500)))?;
+        socket.write_all(request.as_bytes())?;
+        let mut response = String::new();
+        socket.take(1024 * 1024).read_to_string(&mut response)?;
+        Ok(response)
+    }
+
+    fn monitors(&self) -> Result<Vec<Monitor>> {
+        serde_json::from_str(&self.request("j/monitors")?).context("read Hyprland monitors")
+    }
+
+    fn workspaces(&self) -> Result<Vec<Workspace>> {
+        serde_json::from_str(&self.request("j/workspaces")?).context("read Hyprland workspaces")
+    }
+
+    pub(super) fn output_for_space(&self, id: i32) -> Result<String> {
+        self.workspaces()?
+            .into_iter()
+            .find(|w| w.id == id)
+            .map(|w| w.monitor)
+            .filter(|output| !output.is_empty())
+            .context("That space is no longer available")
+    }
+
+    pub(super) fn snapshot(&self, output: &str) -> Result<Spaces> {
+        let monitors = self.monitors()?;
+        let active = monitors
+            .iter()
+            .find(|m| m.name == output)
+            .map(Monitor::visible);
+        let mut spaces: Vec<_> = self
+            .workspaces()?
+            .into_iter()
+            .filter(|w| monitors.iter().any(|m| m.name == w.monitor))
+            .map(|w| Space {
+                id: w.id,
+                name: w.name,
+                monitor: w.monitor,
+                windows: w.windows,
+            })
+            .collect();
+        spaces.sort_by_key(|w| (w.id <= 0, w.id));
+        Ok(Spaces { active, spaces })
+    }
+
+    pub(super) fn reveal(&self, id: i32, output: &str) -> Result<Spaces> {
+        let workspaces = self.workspaces()?;
+        let workspace = workspaces
+            .iter()
+            .find(|w| w.id == id && w.monitor == output)
+            .context("That space moved or closed. Open Spaces to refresh the list")?;
+        let monitors = self.monitors()?;
+        let monitor = monitors
+            .iter()
+            .find(|m| m.name == output)
+            .context("That display is no longer available")?;
+
+        // Use the Lua dispatchers Aira already uses for its keyboard shortcuts.
+        // Focus the output before revealing a special workspace. Never move a workspace.
+        self.dispatch(&format!(
+            "hl.dsp.focus({{ monitor = {} }})",
+            lua_string(output)
+        ))?;
+        let monitors = self.monitors()?;
+        let monitor = monitors
+            .iter()
+            .find(|m| m.name == monitor.name)
+            .context("That display is no longer available")?;
+        if monitor.visible() != id {
+            if let Some(special) = monitor.special_workspace.name.strip_prefix("special:") {
+                self.toggle_special(special)?;
+            } else if monitor.special_workspace.name == "special" {
+                self.toggle_special("")?;
+            }
+            if workspace.name == "special" {
+                self.toggle_special("")?;
+            } else if let Some(special) = workspace.name.strip_prefix("special:") {
+                self.toggle_special(special)?;
+            } else if monitor.active_workspace.id != id {
+                let name = if id > 0 {
+                    id.to_string()
+                } else {
+                    format!("name:{}", workspace.name)
+                };
+                self.dispatch(&format!(
+                    "hl.dsp.focus({{ workspace = {} }})",
+                    lua_string(&name)
+                ))?;
+            }
+        }
+        let state = self.snapshot(output)?;
+        ensure!(
+            state.active == Some(id),
+            "Hyprland did not show the selected space"
+        );
+        Ok(state)
+    }
+
+    fn toggle_special(&self, name: &str) -> Result<()> {
+        self.dispatch(&format!(
+            "hl.dsp.workspace.toggle_special({})",
+            lua_string(name)
+        ))
+    }
+
+    fn dispatch(&self, expression: &str) -> Result<()> {
+        let reply = self.request(&format!("/dispatch {expression}"))?;
+        ensure!(
+            reply.trim() == "ok",
+            "Hyprland could not switch to that space"
+        );
+        Ok(())
+    }
+}
+
+impl Monitor {
+    fn visible(&self) -> i32 {
+        if self.special_workspace.id != 0 {
+            self.special_workspace.id
+        } else {
+            self.active_workspace.id
+        }
+    }
+}
+
+// Encode data as literal bytes. Workspace names never become Lua syntax.
+fn lua_string(value: &str) -> String {
+    use std::fmt::Write as _;
+    let mut quoted = String::from("\"");
+    for byte in value.bytes() {
+        let _ = write!(quoted, "\\{byte:03}");
+    }
+    quoted.push('"');
+    quoted
+}

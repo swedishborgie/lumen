@@ -1,4 +1,7 @@
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::Instant;
 
 use axum::{
@@ -6,6 +9,7 @@ use axum::{
         ws::{Message, WebSocket},
         State, WebSocketUpgrade,
     },
+    http::{header, HeaderMap, StatusCode},
     response::IntoResponse,
 };
 use lumen_compositor::InputEvent;
@@ -34,6 +38,9 @@ pub struct SignalingState {
     pub ice_servers: Vec<crate::types::IceServerConfig>,
     /// Restrict the browser to TURN relay candidates, used for SSH forwarding.
     pub ice_relay_only: bool,
+    pub desktop_viewer: Option<Arc<tokio::sync::Semaphore>>,
+    pub spaces: Option<mpsc::Sender<crate::SpaceRequest>>,
+    pub https: bool,
     /// Hostname served to the browser via `/api/config` and the PWA manifest.
     pub hostname: String,
     /// Latest encoder metrics. `None` if the encoder has not started yet or
@@ -52,12 +59,27 @@ pub struct SignalingState {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ClientMessage {
-    Offer { sdp: String },
+    Offer {
+        sdp: String,
+    },
     #[allow(dead_code)] // fields populated by serde from browser ICE candidates
-    Candidate { candidate: String, sdp_mid: Option<String>, sdp_m_line_index: Option<u32> },
-    Resize { width: u32, height: u32 },
+    Candidate {
+        candidate: String,
+        sdp_mid: Option<String>,
+        sdp_m_line_index: Option<u32>,
+    },
+    Resize {
+        width: u32,
+        height: u32,
+    },
+    GetSpaces,
+    SelectSpace {
+        id: i32,
+    },
     /// Subscribe or unsubscribe from server-side metrics streaming.
-    MetricsSubscription { enabled: bool },
+    MetricsSubscription {
+        enabled: bool,
+    },
     /// Request a server-wide codec or FPS change.
     ///
     /// The server validates the request against supported capabilities and
@@ -74,19 +96,62 @@ enum ClientMessage {
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ServerMessage {
-    Answer { sdp: String, session_id: String },
-    Error { message: String },
+    Answer {
+        sdp: String,
+        session_id: String,
+    },
+    Error {
+        message: String,
+    },
     /// Server-side metrics snapshot, pushed ~1 Hz to subscribed clients.
     Metrics(ServerMetrics),
     /// Confirmation that the requested settings were applied.
-    SettingsApplied { codec: String, fps: f64 },
+    SettingsApplied {
+        codec: String,
+        fps: f64,
+    },
+    Spaces {
+        state: crate::Spaces,
+        selected: bool,
+    },
+    SpacesError {
+        message: String,
+    },
 }
 
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<SignalingState>,
+    headers: HeaderMap,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_socket(socket, state))
+    let permit = if let Some(viewer) = state.desktop_viewer.as_ref() {
+        let host = headers
+            .get(header::HOST)
+            .and_then(|value| value.to_str().ok());
+        let origin = headers
+            .get(header::ORIGIN)
+            .and_then(|value| value.to_str().ok());
+        let scheme = if state.https { "https" } else { "http" };
+        let valid = host.is_some_and(|host| {
+            host.parse::<axum::http::uri::Authority>()
+                .is_ok_and(|authority| authority.host() == "127.0.0.1")
+                && origin == Some(format!("{scheme}://{host}").as_str())
+        });
+        if !valid {
+            tracing::warn!("Desktop WebSocket refused: expected a same-origin loopback request");
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        match viewer.clone().try_acquire_owned() {
+            Ok(permit) => Some(permit),
+            Err(_) => return StatusCode::CONFLICT.into_response(),
+        }
+    } else {
+        None
+    };
+    ws.on_upgrade(move |socket| async move {
+        let _permit = permit;
+        handle_socket(socket, state).await;
+    })
 }
 
 /// Returns the ICE server list and server capabilities as a JSON object.
@@ -99,6 +164,7 @@ pub async fn config_handler(
         "iceServers": ice,
         "iceTransportPolicy": if state.ice_relay_only { "relay" } else { "all" },
         "hostname": state.hostname,
+        "spaces": state.spaces.is_some(),
         "capabilities": {
             "codecs": caps.supported_codecs,
             "currentCodec": caps.current_codec,
@@ -173,6 +239,10 @@ async fn handle_socket(mut socket: WebSocket, state: SignalingState) {
 
                 match client_msg {
                     ClientMessage::Offer { sdp } => {
+                        if state.desktop_viewer.is_some() && session_id.is_some() {
+                            send_error(&mut socket, "Reconnect before starting another desktop session").await;
+                            continue;
+                        }
                         tracing::debug!("SDP offer:\n{}", sdp);
                         match state.sessions.create_session(&sdp).await {
                             Ok((id, answer_sdp)) => {
@@ -213,6 +283,26 @@ async fn handle_socket(mut socket: WebSocket, state: SignalingState) {
                             let _ = state.resize_tx.try_send((width, height));
                         }
                     }
+                    msg @ (ClientMessage::GetSpaces | ClientMessage::SelectSpace { .. }) => {
+                        let (Some(spaces), Some(_)) = (&state.spaces, &session_id) else { continue; };
+                        let select = match msg {
+                            ClientMessage::SelectSpace { id } => Some(id),
+                            _ => None,
+                        };
+                        let (reply, result) = tokio::sync::oneshot::channel();
+                        let response = if spaces.try_send(crate::SpaceRequest { select, reply }).is_ok() {
+                            match tokio::time::timeout(std::time::Duration::from_secs(8), result).await {
+                                Ok(Ok(Ok(state))) => ServerMessage::Spaces { state, selected: select.is_some() },
+                                Ok(Ok(Err(message))) => ServerMessage::SpacesError { message },
+                                _ => ServerMessage::SpacesError { message: "Hyprland did not respond. Try again.".into() },
+                            }
+                        } else {
+                            ServerMessage::SpacesError { message: "Spaces is busy. Try again.".into() }
+                        };
+                        if let Ok(json) = serde_json::to_string(&response) {
+                            let _ = socket.send(Message::Text(json.into())).await;
+                        }
+                    }
                     ClientMessage::MetricsSubscription { enabled } => {
                         metrics_subscribed = enabled
                             && (state.encoder_metrics_rx.is_some()
@@ -238,11 +328,12 @@ async fn handle_socket(mut socket: WebSocket, state: SignalingState) {
                             }
                         }
                         if let Some(f) = fps {
-                            if f >= 1.0 && f <= 240.0 {
+                            let max = if state.desktop_viewer.is_some() { 60.0 } else { 240.0 };
+                            if f >= 1.0 && f <= max {
                                 let _ = state.fps_tx.send(f);
                                 applied_fps = f;
                             } else {
-                                err = Some(format!("FPS must be between 1 and 240, got {f}"));
+                                err = Some(format!("FPS must be between 1 and {max}, got {f}"));
                             }
                         }
 
@@ -324,7 +415,9 @@ fn spawn_drive_task(
                 };
                 let events = s.drain_input_events();
                 let kf = s.keyframe_requested;
-                if kf { s.keyframe_requested = false; }
+                if kf {
+                    s.keyframe_requested = false;
+                }
                 let dc_open = s.is_dc_open();
                 (drive_state, events, kf, dc_open, next_wakeup)
             };
@@ -342,6 +435,7 @@ fn spawn_drive_task(
             // Replay last cursor and clipboard state once when the data channel first opens.
             if dc_open && !cursor_sent {
                 cursor_sent = true;
+                keyframe_flag.store(true, Ordering::Relaxed);
                 if let Some(cursor_json) = last_cursor_json.lock().await.clone() {
                     if let Some(session) = sessions.get_session(&id).await {
                         session.lock().await.push_dc_message(cursor_json);
@@ -389,6 +483,10 @@ fn spawn_drive_task(
 }
 
 async fn send_error(socket: &mut WebSocket, message: &str) {
-    let msg = ServerMessage::Error { message: message.to_string() };
-    let _ = socket.send(Message::Text(serde_json::to_string(&msg).unwrap().into())).await;
+    let msg = ServerMessage::Error {
+        message: message.to_string(),
+    };
+    let _ = socket
+        .send(Message::Text(serde_json::to_string(&msg).unwrap().into()))
+        .await;
 }

@@ -12,4 +12,6 @@ pub mod signaling;
 pub mod types;
 
 pub use server::WebServer;
-pub use types::{AuthConfig, IceServerConfig, ServerCapabilities, WebServerConfig};
+pub use types::{
+    AuthConfig, IceServerConfig, ServerCapabilities, Space, SpaceRequest, Spaces, WebServerConfig,
+};

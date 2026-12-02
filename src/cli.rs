@@ -143,7 +143,11 @@ pub struct Args {
     /// disable clipboard bridging entirely.
     #[arg(long, env = "LUMEN_INNER_DISPLAY", default_value = "auto")]
     pub inner_display: String,
-    #[arg(long, env = "LUMEN_ICE_SERVERS", default_value = "stun:stun.l.google.com:19302")]
+    #[arg(
+        long,
+        env = "LUMEN_ICE_SERVERS",
+        default_value = "stun:stun.l.google.com:19302"
+    )]
     pub ice_servers: String,
     /// Comma-separated extra local IPs to advertise as ICE host candidates
     /// (e.g. a tailnet address), in addition to the auto-detected LAN IP.
@@ -219,6 +223,11 @@ pub struct Args {
     pub auth_oauth2_subject: Option<String>,
 
     // ── Launch ────────────────────────────────────────────────────────────────
+    /// Share a named monitor in the current Hyprland session instead of creating a desktop.
+    /// Experimental: H.264 video and US keyboard/mouse only; requires SSH forwarding.
+    #[arg(long, requires = "ssh", conflicts_with_all = ["desktop", "launch"])]
+    pub hyprland_output: Option<String>,
+
     /// Named desktop environment preset to launch.  Accepted values: `labwc`
     /// (default when set via the service unit), `kde`.  Each preset provides a
     /// default launch command and the environment variables required by that
@@ -258,12 +267,37 @@ pub struct Args {
 }
 
 impl Args {
+    pub fn validate_hyprland(&self) -> Result<()> {
+        if self.hyprland_output.is_none() {
+            return Ok(());
+        }
+        let loopback = std::net::IpAddr::from(std::net::Ipv4Addr::LOCALHOST);
+        anyhow::ensure!(
+            self.bind_addr.ip() == loopback
+                && self.turn_bind_ip.unwrap_or(loopback) == loopback
+                && self.turn_external_ip.unwrap_or(loopback) == loopback
+                && self.extra_candidate_ips.trim().is_empty(),
+            "--hyprland-output requires --bind-addr 127.0.0.1:<port> and loopback TURN"
+        );
+        anyhow::ensure!(
+            !matches!(self.auth, AuthMode::None),
+            "--hyprland-output requires web authentication"
+        );
+        anyhow::ensure!(
+            self.fps.is_finite() && (1.0..=60.0).contains(&self.fps),
+            "--hyprland-output supports 1–60 FPS"
+        );
+        Ok(())
+    }
+
     /// Resolve the effective launch command and preset env vars from `--desktop`
     /// and `--launch` flags.  Returns `None` when neither is set.
     pub fn effective_launch(&self) -> Option<(String, &'static [(&'static str, &'static str)])> {
         match (&self.desktop, &self.launch) {
             (Some(preset), Some(cmd)) => Some((cmd.clone(), preset.env_vars())),
-            (Some(preset), None) => Some((preset.default_launch_cmd().to_string(), preset.env_vars())),
+            (Some(preset), None) => {
+                Some((preset.default_launch_cmd().to_string(), preset.env_vars()))
+            }
             (None, Some(cmd)) => Some((cmd.clone(), &[])),
             (None, None) => None,
         }
@@ -299,10 +333,7 @@ pub fn build_auth_config(args: &Args) -> Result<lumen_web::AuthConfig> {
             Ok(lumen_web::AuthConfig::Bearer { token })
         }
         AuthMode::Oauth2 => {
-            fn require<T: Clone>(
-                val: &Option<T>,
-                flag: &str,
-            ) -> Result<T> {
+            fn require<T: Clone>(val: &Option<T>, flag: &str) -> Result<T> {
                 val.clone()
                     .ok_or_else(|| anyhow::anyhow!("{flag} is required when --auth oauth2 is set"))
             }
@@ -329,5 +360,31 @@ pub fn build_auth_config(args: &Args) -> Result<lumen_web::AuthConfig> {
                 )?,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mirror_requires_authenticated_loopback_ssh() -> Result<()> {
+        let base = ["lumen", "--hyprland-output", "DP-1"];
+        assert!(Args::try_parse_from(base).is_err());
+        assert!(
+            Args::try_parse_from([&base[..], &["--ssh", "--launch", "labwc"]].concat()).is_err()
+        );
+        for rejected in [
+            &[][..],
+            &["--bind-addr", "127.0.0.1:8080", "--auth", "none"],
+            &["--bind-addr", "127.0.0.1:8080", "--turn-bind-ip", "0.0.0.0"],
+        ] {
+            let args = Args::try_parse_from([&base[..], &["--ssh"], rejected].concat())?;
+            assert!(args.validate_hyprland().is_err());
+        }
+        let args = Args::try_parse_from(
+            [&base[..], &["--ssh", "--bind-addr", "127.0.0.1:8080"]].concat(),
+        )?;
+        args.validate_hyprland()
     }
 }

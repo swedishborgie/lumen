@@ -76,6 +76,27 @@ impl Default for ServerCapabilities {
     }
 }
 
+/// An existing compositor workspace, not a new virtual desktop.
+#[derive(Debug, serde::Serialize)]
+pub struct Space {
+    pub id: i32,
+    pub name: String,
+    pub monitor: String,
+    pub windows: usize,
+}
+
+/// The available spaces and the one currently visible in the stream.
+#[derive(Debug, serde::Serialize)]
+pub struct Spaces {
+    pub active: Option<i32>,
+    pub spaces: Vec<Space>,
+}
+
+/// Command sent from an authenticated viewer to the attached desktop.
+pub struct SpaceRequest {
+    pub select: Option<i32>,
+    pub reply: tokio::sync::oneshot::Sender<Result<Spaces, String>>,
+}
 
 /// Configuration for the HTTP + WebSocket server.
 pub struct WebServerConfig {
@@ -97,6 +118,10 @@ pub struct WebServerConfig {
     pub ice_servers: Vec<IceServerConfig>,
     /// Restrict the browser to TURN relay candidates, used for SSH forwarding.
     pub ice_relay_only: bool,
+    /// Protect an attached physical desktop with localhost-only signaling and one viewer.
+    pub loopback_desktop: bool,
+    /// Workspace commands, if the selected desktop supports them.
+    pub spaces: Option<tokio::sync::mpsc::Sender<SpaceRequest>>,
     /// Hostname shown in the browser tab title and PWA app name.
     pub hostname: String,
     /// Optional graceful-shutdown signal. When the sender is dropped or sends,

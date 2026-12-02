@@ -8,7 +8,7 @@ use tower_http::{cors::CorsLayer, trace::TraceLayer};
 
 use crate::assets::{index_handler, static_file_handler};
 use crate::auth::{basic, bearer, oauth2};
-use crate::signaling::{SignalingState, config_handler, manifest_handler, ws_handler};
+use crate::signaling::{config_handler, manifest_handler, ws_handler, SignalingState};
 use crate::types::{AuthConfig, WebServerConfig};
 
 pub struct WebServer {
@@ -30,6 +30,12 @@ impl WebServer {
             resize_tx: self.config.resize_tx.clone(),
             ice_servers: self.config.ice_servers.clone(),
             ice_relay_only: self.config.ice_relay_only,
+            desktop_viewer: self
+                .config
+                .loopback_desktop
+                .then(|| Arc::new(tokio::sync::Semaphore::new(1))),
+            spaces: self.config.spaces.clone(),
+            https: self.config.tls_cert.is_some(),
             hostname: self.config.hostname.clone(),
             encoder_metrics_rx: self.config.encoder_metrics_rx.clone(),
             system_metrics_rx: self.config.system_metrics_rx.clone(),
@@ -53,18 +59,21 @@ impl WebServer {
 
         match (self.config.tls_cert, self.config.tls_key) {
             (Some(cert), Some(key)) => {
-                let tls_config =
-                    axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert, &key)
-                        .await
-                        .with_context(|| {
-                            format!(
-                                "failed to load TLS certificate ({}) and key ({})",
-                                cert.display(),
-                                key.display()
-                            )
-                        })?;
+                let tls_config = axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert, &key)
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "failed to load TLS certificate ({}) and key ({})",
+                            cert.display(),
+                            key.display()
+                        )
+                    })?;
 
-                tokio::spawn(watch_tls_cert(tls_config.clone(), cert.clone(), key.clone()));
+                tokio::spawn(watch_tls_cert(
+                    tls_config.clone(),
+                    cert.clone(),
+                    key.clone(),
+                ));
 
                 tracing::info!(
                     addr = %self.config.bind_addr,
@@ -87,8 +96,7 @@ impl WebServer {
                     .await?;
             }
             (None, None) => {
-                let listener =
-                    tokio::net::TcpListener::bind(self.config.bind_addr).await?;
+                let listener = tokio::net::TcpListener::bind(self.config.bind_addr).await?;
                 tracing::info!(
                     addr = %self.config.bind_addr,
                     auth = %auth_mode_name(&self.config.auth),
@@ -97,7 +105,9 @@ impl WebServer {
                 let serve = axum::serve(listener, app);
                 if let Some(shutdown_rx) = self.config.shutdown_signal {
                     serve
-                        .with_graceful_shutdown(async move { shutdown_rx.await.ok(); })
+                        .with_graceful_shutdown(async move {
+                            shutdown_rx.await.ok();
+                        })
                         .await?;
                 } else {
                     serve.await?;
@@ -121,19 +131,24 @@ impl WebServer {
         let protected = signaling_router
             .route("/", get(index_handler))
             .route("/index.html", get(index_handler));
+        let cors = if self.config.loopback_desktop {
+            CorsLayer::new()
+        } else {
+            CorsLayer::permissive()
+        };
 
         match &self.config.auth {
             AuthConfig::None => Ok(protected
                 .fallback(static_file_handler)
                 .merge(public_router)
-                .layer(CorsLayer::permissive())
+                .layer(cors)
                 .layer(TraceLayer::new_for_http())),
 
             AuthConfig::Basic => Ok(protected
                 .route_layer(middleware::from_fn(basic::auth_middleware))
                 .fallback(static_file_handler)
                 .merge(public_router)
-                .layer(CorsLayer::permissive())
+                .layer(cors)
                 .layer(TraceLayer::new_for_http())),
 
             AuthConfig::Bearer { token } => {
@@ -143,7 +158,7 @@ impl WebServer {
                     .route_layer(axum::Extension(token_arc))
                     .fallback(static_file_handler)
                     .merge(public_router)
-                    .layer(CorsLayer::permissive())
+                    .layer(cors)
                     .layer(TraceLayer::new_for_http()))
             }
 
@@ -172,7 +187,7 @@ impl WebServer {
                     .route_layer(axum::Extension(oidc_arc))
                     .fallback(static_file_handler)
                     .merge(public_router)
-                    .layer(CorsLayer::permissive())
+                    .layer(cors)
                     .layer(TraceLayer::new_for_http());
 
                 Ok(app)

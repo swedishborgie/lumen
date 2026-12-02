@@ -180,6 +180,27 @@ ssh -N -o ExitOnForwardFailure=yes \
 
 Open `http://127.0.0.1:8080`. Keep your normal authentication and desktop launch options. UDP stays inside the remote host or container. See [SSH forwarding](dev-docs/ssh-forwarding.md) for settings, container deployment, and verification.
 
+### Share an existing Hyprland session (experimental)
+
+From a terminal inside a running Hyprland session, use `hyprctl monitors`
+to find the output you want to share. For example:
+
+```sh
+lumen --hyprland-output DP-1 --ssh --auth basic \
+  --bind-addr 127.0.0.1:8080 --ssh-turn-port 13478
+```
+
+Use the same SSH forwards as above and open `http://127.0.0.1:8080`.
+The browser's **Spaces** sidebar lets you switch to an existing workspace
+on another monitor without moving its windows. Workspace switching requires
+Hyprland 0.55 or newer with a Lua config and `HYPRLAND_INSTANCE_SIGNATURE`
+from the running session.
+
+This mode supports one authenticated viewer, SDR video with software H.264,
+and a US keyboard layout. It does not forward audio, clipboard, or gamepads,
+and does not create a monitor or resize the host's desktop. Keep both
+listeners on loopback behind SSH.
+
 #### TURN Server
 
 Lumen includes an embedded TURN server to relay WebRTC traffic across NAT. It is enabled by default on port 3478.

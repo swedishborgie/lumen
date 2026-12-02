@@ -2130,12 +2130,19 @@ dependencies = [
  "lumen-web",
  "lumen-webrtc",
  "rand 0.10.3",
+ "rustix 1.1.5",
  "rustls",
+ "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-journald",
  "tracing-subscriber",
+ "wayland-client",
+ "wayland-protocols-misc",
+ "wayland-protocols-wlr",
+ "xkbcommon",
 ]
 
 [[package]]
@@ -4535,6 +4542,7 @@ checksum = "6e9567599ef23e09b8dad6e429e5738d4509dfc46b3b21f32841a304d16b29c8"
 dependencies = [
  "bitflags 2.13.2",
  "wayland-backend",
+ "wayland-client",
  "wayland-protocols",
  "wayland-scanner",
  "wayland-server",

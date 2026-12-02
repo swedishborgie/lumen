@@ -17,14 +17,26 @@ pub fn cursor_event_to_json(ev: &lumen_compositor::CursorEvent) -> Vec<u8> {
             format!(r#"{{"type":"cursor_update","kind":"named","css":"{css}"}}"#).into_bytes()
         }
         CursorEvent::Hidden => br#"{"type":"cursor_update","kind":"hidden"}"#.to_vec(),
-        CursorEvent::Image { width, height, hotspot_x, hotspot_y, rgba } => {
+        CursorEvent::Image {
+            width,
+            height,
+            hotspot_x,
+            hotspot_y,
+            rgba,
+        } => {
             let data = base64::engine::general_purpose::STANDARD.encode(rgba);
             format!(
                 r#"{{"type":"cursor_update","kind":"image","w":{width},"h":{height},"hotspot_x":{hotspot_x},"hotspot_y":{hotspot_y},"data":"{data}"}}"#
             ).into_bytes()
         }
     };
-    tracing::debug!("cursor -> browser: {}", String::from_utf8_lossy(&json).chars().take(120).collect::<String>());
+    tracing::debug!(
+        "cursor -> browser: {}",
+        String::from_utf8_lossy(&json)
+            .chars()
+            .take(120)
+            .collect::<String>()
+    );
     json
 }
 
@@ -54,9 +66,7 @@ pub fn spawn_compositor(
     launch_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
 ) {
     std::thread::spawn(move || {
-        let result = std::panic::catch_unwind(
-            std::panic::AssertUnwindSafe(|| compositor.run()),
-        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compositor.run()));
         match result {
             Ok(Ok(())) => {
                 // Normal shutdown: Stop command was received and the event loop
@@ -98,12 +108,16 @@ pub fn spawn_encoder(
     metrics_tx: Option<tokio::sync::watch::Sender<lumen_web::metrics::EncoderMetrics>>,
     mut codec_rx: tokio::sync::watch::Receiver<String>,
     mut fps_rx: tokio::sync::watch::Receiver<f64>,
+    follow_capture_size: bool,
 ) {
     tokio::task::spawn_blocking(move || {
         let mut current_config = encoder_config.clone();
         let mut encoder = match lumen_encode::create_encoder(&current_config) {
             Ok(e) => e,
-            Err(e) => { tracing::error!("Encoder init: {e:#}"); return; }
+            Err(e) => {
+                tracing::error!("Encoder init: {e:#}");
+                return;
+            }
         };
         let mut frame_rx = frame_rx;
         let mut encoded_count: u64 = 0;
@@ -120,7 +134,10 @@ pub fn spawn_encoder(
                 Ok((w, h)) => {
                     tracing::info!("Encoder resizing to {w}x{h}");
                     match encoder.resize(w, h) {
-                        Ok(()) => { encoder_width = w; encoder_height = h; }
+                        Ok(()) => {
+                            encoder_width = w;
+                            encoder_height = h;
+                        }
                         Err(e) => tracing::error!("Encoder resize failed: {e:#}"),
                     }
                 }
@@ -141,7 +158,8 @@ pub fn spawn_encoder(
                 }
                 if fps_changed {
                     current_config.fps = *fps_rx.borrow_and_update();
-                    frame_interval = std::time::Duration::from_secs_f64(1.0 / current_config.fps.max(1.0));
+                    frame_interval =
+                        std::time::Duration::from_secs_f64(1.0 / current_config.fps.max(1.0));
                 }
                 tracing::info!(
                     codec = %current_config.codec,
@@ -173,7 +191,9 @@ pub fn spawn_encoder(
             // [diag] frames keep arriving but the encoder produced nothing.
             if encoded_count == 0 {
                 if let Some(t0) = first_frame_at {
-                    if t0.elapsed() > std::time::Duration::from_secs(3) && diag_since_first % 15 == 0 {
+                    if t0.elapsed() > std::time::Duration::from_secs(3)
+                        && diag_since_first % 15 == 0
+                    {
                         diag_since_first += 1;
                         tracing::warn!(
                             got = format!("{}x{}", frame.width, frame.height),
@@ -200,16 +220,30 @@ pub fn spawn_encoder(
             }
             // Skip frames from the old resolution that arrived after a resize.
             if frame.width != encoder_width || frame.height != encoder_height {
-                if frame_drops % 30 == 0 {
-                    tracing::warn!(
-                        got = format!("{}x{}", frame.width, frame.height),
-                        want = format!("{}x{}", encoder_width, encoder_height),
-                        total = frame_drops,
-                        "[diag] encoder dropping frames: size mismatch"
-                    );
+                if follow_capture_size {
+                    match encoder.resize(frame.width, frame.height) {
+                        Ok(()) => {
+                            encoder_width = frame.width;
+                            encoder_height = frame.height;
+                            keyframe_flag.store(true, Ordering::Relaxed);
+                        }
+                        Err(err) => {
+                            tracing::error!("Could not encode new display size: {err:#}");
+                            continue;
+                        }
+                    }
+                } else {
+                    if frame_drops % 30 == 0 {
+                        tracing::warn!(
+                            got = format!("{}x{}", frame.width, frame.height),
+                            want = format!("{}x{}", encoder_width, encoder_height),
+                            total = frame_drops,
+                            "[diag] encoder dropping frames: size mismatch"
+                        );
+                    }
+                    frame_drops += 1;
+                    continue;
                 }
-                frame_drops += 1;
-                continue;
             }
             // Service any pending keyframe request before encoding.
             if keyframe_flag.swap(false, Ordering::Relaxed) {
@@ -315,9 +349,7 @@ pub fn spawn_gamepad_manager(
             // Block for up to 16 ms waiting for the next gamepad input event.
             // The timeout ensures we poll FF events regularly even when the
             // browser isn't actively pressing buttons.
-            let recv = handle.block_on(
-                tokio::time::timeout(poll_interval, rx.recv())
-            );
+            let recv = handle.block_on(tokio::time::timeout(poll_interval, rx.recv()));
 
             match recv {
                 // A gamepad input event arrived within the timeout.
@@ -394,8 +426,8 @@ pub fn spawn_launch_task(
                     return;
                 }
             };
-            let runtime_dir = std::env::var("XDG_RUNTIME_DIR")
-                .unwrap_or_else(|_| "/tmp".to_string());
+            let runtime_dir =
+                std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".to_string());
             tracing::info!(cmd = %launch_cmd, wayland_display = %socket_name, "Launching client");
             let mut cmd = std::process::Command::new("/bin/sh");
             cmd.args(["-c", &launch_cmd])
@@ -431,8 +463,12 @@ pub fn spawn_launch_task(
             // Poll through the shared handle: the shutdown paths may reap the
             // child first, in which case we simply observe that and proceed.
             match child_ref.wait() {
-                Some(s) => tracing::info!(cmd = %launch_cmd, status = %s, "Launched client exited; shutting down"),
-                None => tracing::info!(cmd = %launch_cmd, "Launched client already reaped; shutting down"),
+                Some(s) => {
+                    tracing::info!(cmd = %launch_cmd, status = %s, "Launched client exited; shutting down")
+                }
+                None => {
+                    tracing::info!(cmd = %launch_cmd, "Launched client already reaped; shutting down")
+                }
             }
             let _ = shutdown_tx.send(());
         });
@@ -461,34 +497,74 @@ pub fn spawn_input_forwarder(
                 lumen_compositor::InputEvent::ClipboardWrite { text } => {
                     compositor_input_tx.clipboard_write(text);
                 }
-                lumen_compositor::InputEvent::GamepadConnected { index, name, mapping, buttons, axes } => {
-                    tracing::debug!("Routing GamepadConnected: index={index} name={name:?} mapping={mapping:?}");
-                    let gp_buttons = buttons.map(|bs| bs.into_iter().map(|b| b.map(|b| lumen_gamepad::ButtonMapping {
-                        btn_code: b.btn_code,
-                        trigger_abs_code: b.trigger_abs_code,
-                    })).collect());
-                    let gp_axes = axes.map(|ax| ax.into_iter().map(|a| a.map(|a| lumen_gamepad::AxisMapping {
-                        abs_code: a.abs_code,
-                    })).collect());
-                    if gamepad_tx.send(lumen_gamepad::GamepadEvent::Connected {
-                        index, name, mapping, buttons: gp_buttons, axes: gp_axes,
-                    }).await.is_err() {
+                lumen_compositor::InputEvent::GamepadConnected {
+                    index,
+                    name,
+                    mapping,
+                    buttons,
+                    axes,
+                } => {
+                    tracing::debug!(
+                        "Routing GamepadConnected: index={index} name={name:?} mapping={mapping:?}"
+                    );
+                    let gp_buttons = buttons.map(|bs| {
+                        bs.into_iter()
+                            .map(|b| {
+                                b.map(|b| lumen_gamepad::ButtonMapping {
+                                    btn_code: b.btn_code,
+                                    trigger_abs_code: b.trigger_abs_code,
+                                })
+                            })
+                            .collect()
+                    });
+                    let gp_axes = axes.map(|ax| {
+                        ax.into_iter()
+                            .map(|a| {
+                                a.map(|a| lumen_gamepad::AxisMapping {
+                                    abs_code: a.abs_code,
+                                })
+                            })
+                            .collect()
+                    });
+                    if gamepad_tx
+                        .send(lumen_gamepad::GamepadEvent::Connected {
+                            index,
+                            name,
+                            mapping,
+                            buttons: gp_buttons,
+                            axes: gp_axes,
+                        })
+                        .await
+                        .is_err()
+                    {
                         tracing::warn!("Gamepad manager channel closed; dropping GamepadConnected for index={index}");
                     }
                 }
                 lumen_compositor::InputEvent::GamepadDisconnected { index } => {
                     tracing::debug!("Routing GamepadDisconnected: index={index}");
-                    let _ = gamepad_tx.send(lumen_gamepad::GamepadEvent::Disconnected { index }).await;
+                    let _ = gamepad_tx
+                        .send(lumen_gamepad::GamepadEvent::Disconnected { index })
+                        .await;
                 }
-                lumen_compositor::InputEvent::GamepadButton { index, button, value, pressed } => {
-                    let _ = gamepad_tx.send(lumen_gamepad::GamepadEvent::Button {
-                        index, button, value, pressed,
-                    }).await;
+                lumen_compositor::InputEvent::GamepadButton {
+                    index,
+                    button,
+                    value,
+                    pressed,
+                } => {
+                    let _ = gamepad_tx
+                        .send(lumen_gamepad::GamepadEvent::Button {
+                            index,
+                            button,
+                            value,
+                            pressed,
+                        })
+                        .await;
                 }
                 lumen_compositor::InputEvent::GamepadAxis { index, axis, value } => {
-                    let _ = gamepad_tx.send(lumen_gamepad::GamepadEvent::Axis {
-                        index, axis, value,
-                    }).await;
+                    let _ = gamepad_tx
+                        .send(lumen_gamepad::GamepadEvent::Axis { index, axis, value })
+                        .await;
                 }
                 other => {
                     compositor_input_tx.send(other);
@@ -661,7 +737,8 @@ pub fn spawn_clipboard_fanout(
 ///
 /// Returns a `watch::Receiver` for the latest `SystemMetrics` snapshot, or
 /// `None` if `/proc/stat` is not available (non-Linux platforms).
-pub fn spawn_system_monitor() -> Option<tokio::sync::watch::Receiver<lumen_web::metrics::SystemMetrics>> {
+pub fn spawn_system_monitor(
+) -> Option<tokio::sync::watch::Receiver<lumen_web::metrics::SystemMetrics>> {
     // Pre-check: if /proc/stat doesn't exist (non-Linux), skip.
     if !std::path::Path::new("/proc/stat").exists() {
         return None;
@@ -716,10 +793,10 @@ fn read_cpu_usage(prev_idle: &mut u64, prev_total: &mut u64, first: bool) -> Opt
     let total: u64 = nums.iter().sum();
 
     let d_total = total.saturating_sub(*prev_total);
-    let d_idle  = idle.saturating_sub(*prev_idle);
+    let d_idle = idle.saturating_sub(*prev_idle);
 
     *prev_total = total;
-    *prev_idle  = idle;
+    *prev_idle = idle;
 
     if first || d_total == 0 {
         return None;

@@ -1,6 +1,10 @@
 //! x264 software H.264 encoder.
 // FFI with x264-sys and ffmpeg-sys-next uses many intentional numeric casts.
-#![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_possible_wrap)]
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
 
 use std::mem::MaybeUninit;
 
@@ -8,9 +12,9 @@ use anyhow::{anyhow, bail, Result};
 use bytes::Bytes;
 use lumen_compositor::CapturedFrame;
 use x264_sys::{
-    x264_encoder_close, x264_encoder_encode, x264_encoder_intra_refresh, x264_encoder_open,
-    x264_encoder_reconfig, x264_param_apply_profile, x264_param_default_preset, x264_picture_init,
-    x264_picture_t, x264_t, X264_CSP_I420, X264_RC_ABR, X264_TYPE_IDR,
+    x264_encoder_close, x264_encoder_encode, x264_encoder_open, x264_encoder_reconfig,
+    x264_param_apply_profile, x264_param_default_preset, x264_picture_init, x264_picture_t, x264_t,
+    X264_CSP_I420, X264_RC_ABR, X264_TYPE_IDR,
 };
 
 use crate::encoder::{EncodedFrame, VideoEncoder};
@@ -104,11 +108,6 @@ impl VideoEncoder for SoftwareEncoder {
             None => bail!("SoftwareEncoder requires an RGBA buffer (no DMA-BUF support)"),
         };
 
-        if self.force_keyframe {
-            unsafe { x264_encoder_intra_refresh(self.handle) };
-            self.force_keyframe = false;
-        }
-
         let (y, u, v) = bgra_to_i420(&rgba, self.width as usize, self.height as usize);
 
         let y_stride = self.width as i32;
@@ -129,6 +128,10 @@ impl VideoEncoder for SoftwareEncoder {
         pic_in.img.plane[1] = u.as_ptr() as *mut u8;
         pic_in.img.plane[2] = v.as_ptr() as *mut u8;
         pic_in.i_pts = self.frame_index;
+        // A new WebRTC decoder needs an IDR that does not reference prior frames.
+        if std::mem::take(&mut self.force_keyframe) {
+            pic_in.i_type = X264_TYPE_IDR as i32;
+        }
         self.frame_index += 1;
 
         let mut pic_out: x264_picture_t = unsafe {
@@ -163,9 +166,8 @@ impl VideoEncoder for SoftwareEncoder {
         let mut data: Vec<u8> = Vec::with_capacity(frame_size as usize);
         for i in 0..nal_count as isize {
             let nal = unsafe { &*nal_ptr.offset(i) };
-            let slice = unsafe {
-                std::slice::from_raw_parts(nal.p_payload, nal.i_payload as usize)
-            };
+            let slice =
+                unsafe { std::slice::from_raw_parts(nal.p_payload, nal.i_payload as usize) };
             data.extend_from_slice(slice);
         }
 
@@ -210,10 +212,6 @@ impl VideoEncoder for SoftwareEncoder {
             x264_sys::x264_encoder_parameters(self.handle, params.as_mut_ptr());
             let mut params = params.assume_init();
 
-            // Close old encoder.
-            x264_encoder_close(self.handle);
-            self.handle = std::ptr::null_mut();
-
             // Apply new dimensions.
             params.i_width = width as i32;
             params.i_height = height as i32;
@@ -228,12 +226,43 @@ impl VideoEncoder for SoftwareEncoder {
                 anyhow::bail!("x264_encoder_open returned null during resize");
             }
 
+            x264_encoder_close(self.handle);
             self.handle = handle;
             self.width = width;
             self.height = height;
             self.frame_index = 0;
             self.force_keyframe = true;
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Context;
+
+    #[test]
+    fn keyframe_request_gives_reconnecting_viewer_an_idr() -> Result<()> {
+        let mut encoder = SoftwareEncoder::new(64, 64, 15.0, 256, 512)?;
+        let frame = |pts_ms| CapturedFrame {
+            rgba_buffer: Some(Bytes::from(vec![0; 64 * 64 * 4])),
+            dmabuf: None,
+            drm_modifier: 0,
+            width: 64,
+            height: 64,
+            pts_ms,
+            captured_at: std::time::Instant::now(),
+        };
+        let encode = |pts_ms, encoder: &mut SoftwareEncoder| {
+            encoder
+                .encode(frame(pts_ms))?
+                .context("expected an encoded frame")
+        };
+        assert!(encode(0, &mut encoder)?.is_keyframe);
+        assert!(!encode(67, &mut encoder)?.is_keyframe);
+        encoder.request_keyframe();
+        assert!(encode(134, &mut encoder)?.is_keyframe);
         Ok(())
     }
 }

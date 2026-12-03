@@ -113,6 +113,7 @@ export class LumenClient extends EventTarget {
   #state       = 'idle';
   #onmetrics   = null;  // callback(metricsPayload) invoked when server pushes metrics
   #capabilities = null; // capabilities from /api/config
+  #spacesEnabled = false;
 
   get stream()        { return this.#stream; }
   get state()         { return this.#state; }
@@ -120,6 +121,7 @@ export class LumenClient extends EventTarget {
   get dcReadyState()  { return this.#dc?.readyState ?? 'null'; }
   /** @returns {{ codecs: string[], currentCodec: string, fps: number }|null} */
   get capabilities()  { return this.#capabilities; }
+  get spacesEnabled() { return this.#spacesEnabled; }
 
   /**
    * Connect to the Lumen server.
@@ -167,6 +169,7 @@ export class LumenClient extends EventTarget {
       if (!response.ok) throw new Error(`ICE configuration request failed (${response.status})`);
       const cfg = await response.json();
       rtcConfig = peerConnectionConfig(cfg);
+      this.#spacesEnabled = cfg.spaces === true;
       log.info('ice-config', `Using ${rtcConfig.iceServers.length} ICE server(s), policy ${rtcConfig.iceTransportPolicy}`);
       if (cfg.hostname) {
         document.title = `${cfg.hostname} - Lumen`;
@@ -332,6 +335,8 @@ export class LumenClient extends EventTarget {
         this.#setStatus(`Server error: ${msg.message}`);
       } else if (msg.type === 'metrics') {
         this.#onmetrics?.(msg);
+      } else if (msg.type === 'spaces' || msg.type === 'spaces_error') {
+        this.dispatchEvent(new CustomEvent('spaceschange', { detail: msg }));
       } else if (msg.type === 'settings_applied') {
         log.info('settings', `Settings applied: codec=${msg.codec} fps=${msg.fps}`);
         if (this.#capabilities) {
@@ -390,6 +395,12 @@ export class LumenClient extends EventTarget {
     if (this.#ws?.readyState === WebSocket.OPEN) {
       this.#ws.send(JSON.stringify({ type: 'resize', width, height }));
     }
+  }
+
+  requestSpaces(id) {
+    if (!this.#spacesEnabled || this.#state !== 'connected' || this.#ws?.readyState !== WebSocket.OPEN) return false;
+    this.#ws.send(JSON.stringify(id === undefined ? { type: 'get_spaces' } : { type: 'select_space', id }));
+    return true;
   }
 
   /**

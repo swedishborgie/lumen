@@ -143,7 +143,11 @@ pub struct Args {
     /// disable clipboard bridging entirely.
     #[arg(long, env = "LUMEN_INNER_DISPLAY", default_value = "auto")]
     pub inner_display: String,
-    #[arg(long, env = "LUMEN_ICE_SERVERS", default_value = "stun:stun.l.google.com:19302")]
+    #[arg(
+        long,
+        env = "LUMEN_ICE_SERVERS",
+        default_value = "stun:stun.l.google.com:19302"
+    )]
     pub ice_servers: String,
     /// Comma-separated extra local IPs to advertise as ICE host candidates
     /// (e.g. a tailnet address), in addition to the auto-detected LAN IP.
@@ -219,6 +223,16 @@ pub struct Args {
     pub auth_oauth2_subject: Option<String>,
 
     // ── Launch ────────────────────────────────────────────────────────────────
+    /// Share a named monitor in the current Hyprland session instead of creating a desktop.
+    /// Experimental: H.264 video and US keyboard/mouse only.
+    #[arg(long, conflicts_with_all = ["desktop", "launch"])]
+    pub hyprland_output: Option<String>,
+
+    /// Browser origin allowed to control the live desktop, e.g. https://desktop.example.net.
+    /// Required for mirroring unless using the default SSH loopback origin.
+    #[arg(long, env = "LUMEN_BROWSER_ORIGIN")]
+    pub browser_origin: Option<lumen_web::BrowserOrigin>,
+
     /// Named desktop environment preset to launch.  Accepted values: `labwc`
     /// (default when set via the service unit), `kde`.  Each preset provides a
     /// default launch command and the environment variables required by that
@@ -258,12 +272,51 @@ pub struct Args {
 }
 
 impl Args {
+    pub fn desktop_access(&self) -> Result<Option<lumen_web::DesktopAccess>> {
+        if self.hyprland_output.is_none() {
+            return Ok(None);
+        }
+        anyhow::ensure!(
+            !matches!(self.auth, AuthMode::None),
+            "--hyprland-output requires web authentication"
+        );
+        anyhow::ensure!(
+            self.fps.is_finite() && (1.0..=60.0).contains(&self.fps),
+            "--hyprland-output supports 1–60 FPS"
+        );
+        if self.ssh {
+            let loopback = std::net::Ipv4Addr::LOCALHOST.into();
+            anyhow::ensure!(
+                self.bind_addr.ip() == loopback
+                    && self.turn_bind_ip.unwrap_or(loopback) == loopback
+                    && self.turn_external_ip.unwrap_or(loopback) == loopback
+                    && self.extra_candidate_ips.trim().is_empty(),
+                "--hyprland-output with --ssh requires --bind-addr 127.0.0.1:<port> and loopback TURN"
+            );
+        }
+        if let Some(origin) = &self.browser_origin {
+            let tls = self.tls_cert.is_some() && self.tls_key.is_some();
+            anyhow::ensure!(
+                (origin.is_https() && (tls || self.bind_addr.ip().is_loopback()))
+                    || (!tls && self.bind_addr.ip().is_loopback() && origin.is_loopback()),
+                "live desktop access requires HTTPS (native TLS or a proxy to a loopback listener); HTTP is for local loopback only"
+            );
+            Ok(Some(lumen_web::DesktopAccess::Origin(origin.clone())))
+        } else if self.ssh {
+            Ok(Some(lumen_web::DesktopAccess::SshLoopback))
+        } else {
+            anyhow::bail!("--hyprland-output requires --browser-origin when not using --ssh")
+        }
+    }
+
     /// Resolve the effective launch command and preset env vars from `--desktop`
     /// and `--launch` flags.  Returns `None` when neither is set.
     pub fn effective_launch(&self) -> Option<(String, &'static [(&'static str, &'static str)])> {
         match (&self.desktop, &self.launch) {
             (Some(preset), Some(cmd)) => Some((cmd.clone(), preset.env_vars())),
-            (Some(preset), None) => Some((preset.default_launch_cmd().to_string(), preset.env_vars())),
+            (Some(preset), None) => {
+                Some((preset.default_launch_cmd().to_string(), preset.env_vars()))
+            }
             (None, Some(cmd)) => Some((cmd.clone(), &[])),
             (None, None) => None,
         }
@@ -299,10 +352,7 @@ pub fn build_auth_config(args: &Args) -> Result<lumen_web::AuthConfig> {
             Ok(lumen_web::AuthConfig::Bearer { token })
         }
         AuthMode::Oauth2 => {
-            fn require<T: Clone>(
-                val: &Option<T>,
-                flag: &str,
-            ) -> Result<T> {
+            fn require<T: Clone>(val: &Option<T>, flag: &str) -> Result<T> {
                 val.clone()
                     .ok_or_else(|| anyhow::anyhow!("{flag} is required when --auth oauth2 is set"))
             }
@@ -329,5 +379,65 @@ pub fn build_auth_config(args: &Args) -> Result<lumen_web::AuthConfig> {
                 )?,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mirror_uses_standard_https_without_ssh() -> Result<()> {
+        let base = ["lumen", "--hyprland-output", "DP-1"];
+        let origin = ["--browser-origin", "https://desktop.example.net"];
+        let args = |extra: &[&str]| Args::try_parse_from([&base[..], extra].concat());
+        assert!(args(&[])?.desktop_access().is_err());
+        assert!(args(&["--launch", "labwc"]).is_err());
+        assert!(args(&origin)?.desktop_access().is_err());
+        let native = [
+            &origin[..],
+            &["--tls-cert", "cert.pem", "--tls-key", "key.pem"],
+        ]
+        .concat();
+        assert!(matches!(
+            args(&native)?.desktop_access()?,
+            Some(lumen_web::DesktopAccess::Origin(_))
+        ));
+        let proxied = [&origin[..], &["--bind-addr", "127.0.0.1:8080"]].concat();
+        assert!(args(&proxied)?.desktop_access()?.is_some());
+        assert!(args(&[&proxied[..], &["--auth", "none"]].concat())?
+            .desktop_access()
+            .is_err());
+        assert!(args(&[
+            "--browser-origin",
+            "http://desktop.example.net",
+            "--bind-addr",
+            "127.0.0.1:8080"
+        ])?
+        .desktop_access()
+        .is_err());
+        assert!(Args::try_parse_from(["lumen", "--auth", "none"])?
+            .desktop_access()?
+            .is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn ssh_mirror_still_requires_authenticated_loopback() -> Result<()> {
+        let base = ["lumen", "--hyprland-output", "DP-1", "--ssh"];
+        for rejected in [
+            &[][..],
+            &["--bind-addr", "127.0.0.1:8080", "--auth", "none"],
+            &["--bind-addr", "127.0.0.1:8080", "--turn-bind-ip", "0.0.0.0"],
+        ] {
+            let args = Args::try_parse_from([&base[..], rejected].concat())?;
+            assert!(args.desktop_access().is_err());
+        }
+        let args = Args::try_parse_from([&base[..], &["--bind-addr", "127.0.0.1:8080"]].concat())?;
+        assert!(matches!(
+            args.desktop_access()?,
+            Some(lumen_web::DesktopAccess::SshLoopback)
+        ));
+        Ok(())
     }
 }

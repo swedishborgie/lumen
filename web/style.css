@@ -24,6 +24,32 @@ body.fixed-mode #video-container {
   width: 100%; height: 100%;
   z-index: 0;
 }
+#spaces-picker {
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+#spaces-heading { margin-bottom: 6px; font-weight: 400; }
+#spaces-list { max-height: min(40vh, 320px); overflow-y: auto; }
+#spaces-list button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+#spaces-list button:hover, #spaces-list button:focus-visible { background: #39393f; }
+#spaces-list button[aria-current] { background: #30466f; }
+#spaces-list span { overflow-wrap: anywhere; }
+#spaces-list small { color: #ddd; white-space: nowrap; }
+#spaces-status:not(:empty) { padding: 10px 12px; color: #dedee6; }
 video {
   width: 100%; height: 100%;
   display: block;
@@ -83,6 +109,7 @@ video {
   transform: translateY(-50%);
   width: 24px;
   height: 80px;
+  padding: 0;
   background: rgba(40, 40, 40, 0.6);
   border: 1px solid rgba(255, 255, 255, 0.2);
   border-left: none;
@@ -121,6 +148,7 @@ video {
   top: 0;
   width: 300px;
   height: 100%;
+  overflow-y: auto;
   background: rgba(20, 20, 20, 0.95);
   backdrop-filter: blur(8px);
   box-shadow: 2px 0 10px rgba(0,0,0,0.5);

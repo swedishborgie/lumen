@@ -118,8 +118,8 @@ pub struct WebServerConfig {
     pub ice_servers: Vec<IceServerConfig>,
     /// Restrict the browser to TURN relay candidates, used for SSH forwarding.
     pub ice_relay_only: bool,
-    /// Protect an attached physical desktop with localhost-only signaling and one viewer.
-    pub loopback_desktop: bool,
+    /// Require a trusted signaling origin and one viewer for an attached desktop.
+    pub desktop_access: Option<crate::DesktopAccess>,
     /// Workspace commands, if the selected desktop supports them.
     pub spaces: Option<tokio::sync::mpsc::Sender<SpaceRequest>>,
     /// Hostname shown in the browser tab title and PWA app name.

@@ -8,7 +8,9 @@ use tower_http::{cors::CorsLayer, trace::TraceLayer};
 
 use crate::assets::{index_handler, static_file_handler};
 use crate::auth::{basic, bearer, oauth2};
-use crate::signaling::{config_handler, manifest_handler, ws_handler, SignalingState};
+use crate::signaling::{
+    config_handler, manifest_handler, ws_handler, DesktopViewer, SignalingState,
+};
 use crate::types::{AuthConfig, WebServerConfig};
 
 pub struct WebServer {
@@ -21,6 +23,10 @@ impl WebServer {
     }
 
     pub async fn run(self) -> Result<()> {
+        anyhow::ensure!(
+            self.config.desktop_access.is_none() || !matches!(self.config.auth, AuthConfig::None),
+            "live desktop access requires authentication"
+        );
         let state = SignalingState {
             sessions: self.config.session_manager.clone(),
             input_tx: self.config.input_tx.clone(),
@@ -32,8 +38,12 @@ impl WebServer {
             ice_relay_only: self.config.ice_relay_only,
             desktop_viewer: self
                 .config
-                .loopback_desktop
-                .then(|| Arc::new(tokio::sync::Semaphore::new(1))),
+                .desktop_access
+                .clone()
+                .map(|access| DesktopViewer {
+                    access,
+                    permit: Arc::new(tokio::sync::Semaphore::new(1)),
+                }),
             spaces: self.config.spaces.clone(),
             https: self.config.tls_cert.is_some(),
             hostname: self.config.hostname.clone(),
@@ -131,7 +141,7 @@ impl WebServer {
         let protected = signaling_router
             .route("/", get(index_handler))
             .route("/index.html", get(index_handler));
-        let cors = if self.config.loopback_desktop {
+        let cors = if self.config.desktop_access.is_some() {
             CorsLayer::new()
         } else {
             CorsLayer::permissive()

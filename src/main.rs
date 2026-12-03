@@ -34,7 +34,7 @@ async fn main() -> Result<()> {
         .expect("Failed to install rustls ring CryptoProvider");
 
     let args = cli::Args::parse();
-    args.validate_hyprland()?;
+    let desktop_access = args.desktop_access()?;
     let mirror = args.hyprland_output.is_some();
     logging::init(&args)?;
 
@@ -323,7 +323,7 @@ async fn main() -> Result<()> {
         auth,
         ice_servers: turn_setup.ice_servers,
         ice_relay_only: args.ssh,
-        loopback_desktop: mirror,
+        desktop_access,
         spaces: desktop.spaces,
         hostname: args.hostname,
         shutdown_signal: Some(combined_shutdown_rx),

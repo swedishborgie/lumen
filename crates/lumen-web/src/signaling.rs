@@ -9,16 +9,22 @@ use axum::{
         ws::{Message, WebSocket},
         State, WebSocketUpgrade,
     },
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
 use lumen_compositor::InputEvent;
 use lumen_webrtc::{SessionId, SessionManager};
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Semaphore};
 use tokio::time::MissedTickBehavior;
 
 use crate::metrics::{EncoderMetrics, ServerMetrics, SystemMetrics};
+
+#[derive(Clone)]
+pub struct DesktopViewer {
+    pub access: crate::DesktopAccess,
+    pub permit: Arc<Semaphore>,
+}
 
 /// Shared state passed to every signaling handler.
 #[derive(Clone)]
@@ -38,7 +44,7 @@ pub struct SignalingState {
     pub ice_servers: Vec<crate::types::IceServerConfig>,
     /// Restrict the browser to TURN relay candidates, used for SSH forwarding.
     pub ice_relay_only: bool,
-    pub desktop_viewer: Option<Arc<tokio::sync::Semaphore>>,
+    pub desktop_viewer: Option<DesktopViewer>,
     pub spaces: Option<mpsc::Sender<crate::SpaceRequest>>,
     pub https: bool,
     /// Hostname served to the browser via `/api/config` and the PWA manifest.
@@ -125,23 +131,11 @@ pub async fn ws_handler(
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let permit = if let Some(viewer) = state.desktop_viewer.as_ref() {
-        let host = headers
-            .get(header::HOST)
-            .and_then(|value| value.to_str().ok());
-        let origin = headers
-            .get(header::ORIGIN)
-            .and_then(|value| value.to_str().ok());
-        let scheme = if state.https { "https" } else { "http" };
-        let valid = host.is_some_and(|host| {
-            host.parse::<axum::http::uri::Authority>()
-                .is_ok_and(|authority| authority.host() == "127.0.0.1")
-                && origin == Some(format!("{scheme}://{host}").as_str())
-        });
-        if !valid {
-            tracing::warn!("Desktop WebSocket refused: expected a same-origin loopback request");
+        if !viewer.access.allows(&headers, state.https) {
+            tracing::warn!("Desktop WebSocket refused: unexpected browser origin");
             return StatusCode::FORBIDDEN.into_response();
         }
-        match viewer.clone().try_acquire_owned() {
+        match viewer.permit.clone().try_acquire_owned() {
             Ok(permit) => Some(permit),
             Err(_) => return StatusCode::CONFLICT.into_response(),
         }

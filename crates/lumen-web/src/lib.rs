@@ -6,10 +6,14 @@
 
 pub mod assets;
 pub mod auth;
+mod desktop_access;
 pub mod metrics;
 pub mod server;
 pub mod signaling;
 pub mod types;
 
+pub use desktop_access::{BrowserOrigin, DesktopAccess};
 pub use server::WebServer;
-pub use types::{AuthConfig, IceServerConfig, ServerCapabilities, WebServerConfig};
+pub use types::{
+    AuthConfig, IceServerConfig, ServerCapabilities, Space, SpaceRequest, Spaces, WebServerConfig,
+};

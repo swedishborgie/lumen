@@ -2,16 +2,27 @@ use std::sync::{atomic::AtomicBool, Arc};
 
 use anyhow::Result;
 use clap::Parser;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Mutex};
 
 mod cli;
 mod hardware;
-mod logging;
+mod hyprland;
 mod launch;
+mod logging;
 mod tasks;
 mod turn;
 
 use launch::{kill_session, ChildRef};
+
+type ReplayMessage = Arc<Mutex<Option<Vec<u8>>>>;
+
+struct DesktopSource {
+    frames: broadcast::Receiver<lumen_compositor::CapturedFrame>,
+    nested_input: Option<lumen_compositor::InputSender>,
+    cursor: ReplayMessage,
+    clipboard: ReplayMessage,
+    spaces: Option<tokio::sync::mpsc::Sender<lumen_web::SpaceRequest>>,
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -23,6 +34,8 @@ async fn main() -> Result<()> {
         .expect("Failed to install rustls ring CryptoProvider");
 
     let args = cli::Args::parse();
+    let desktop_access = args.desktop_access()?;
+    let mirror = args.hyprland_output.is_some();
     logging::init(&args)?;
 
     tracing::info!(?args.bind_addr, "Starting lumen");
@@ -38,8 +51,7 @@ async fn main() -> Result<()> {
     // Created early so peer_count can be passed to the compositor and audio.
     let session_manager = lumen_webrtc::SessionManager::new(lumen_webrtc::SessionConfig {
         turn: turn_setup.client_config,
-        bind_addr: if args.ssh { "127.0.0.1:0" } else { "0.0.0.0:0" }
-            .parse()?,
+        bind_addr: if args.ssh { "127.0.0.1:0" } else { "0.0.0.0:0" }.parse()?,
         extra_candidate_ips: args
             .extra_candidate_ips
             .split(',')
@@ -49,7 +61,11 @@ async fn main() -> Result<()> {
     let peer_count = session_manager.peer_count();
 
     // ── GPU detection ─────────────────────────────────────────────────────────
-    let effective_dri_node = hardware::detect_and_probe_gpu(&args);
+    let effective_dri_node = if mirror {
+        None
+    } else {
+        hardware::detect_and_probe_gpu(&args)
+    };
 
     // ── Codec capabilities ────────────────────────────────────────────────────
     // Probe which VA-API codecs are available at startup.
@@ -90,9 +106,8 @@ async fn main() -> Result<()> {
     let (fatal_shutdown_tx, fatal_shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let (combined_shutdown_tx, combined_shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
-        let mut sigterm =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                .expect("failed to install SIGTERM handler");
+        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("failed to install SIGTERM handler");
         let ctrl_c = tokio::signal::ctrl_c();
         tokio::select! {
             _ = launch_shutdown_rx => {},
@@ -118,12 +133,6 @@ async fn main() -> Result<()> {
         Some(args.inner_display.clone())
     };
 
-    let fatal_client_shutdown_tx = if args.effective_exit_on_compositor_loss() {
-        Some(fatal_shutdown_tx)
-    } else {
-        None
-    };
-
     // The launch child's PID, shared with the compositor's fatal-exit tracker
     // (so only its descendants count) and with the shutdown paths (so they
     // can signal the whole desktop session).
@@ -135,41 +144,20 @@ async fn main() -> Result<()> {
     // WAYLAND_DISPLAY — such a client would otherwise silently reattach.
     let socket_name = format!("wayland-lumen-{}", std::process::id());
 
-    let compositor = lumen_compositor::Compositor::new(lumen_compositor::CompositorConfig {
-        width: args.width,
-        height: args.height,
-        target_fps: args.fps,
-        render_node: effective_dri_node.clone(),
-        inner_display,
-        peer_count: Some(peer_count.clone()),
-        socket_name_tx: Some(socket_name_tx),
-        fatal_client_shutdown_tx,
-        socket_name: Some(socket_name),
-        launch_pid: launch_pid_for_compositor,
-        ..Default::default()
-    })?;
-    let frame_rx = compositor.frame_receiver();
-    let cursor_rx = compositor.cursor_receiver();
-    let clipboard_rx = compositor.clipboard_receiver();
-    let compositor_input_tx = compositor.input_sender();
-
-    // ── Audio ─────────────────────────────────────────────────────────────────
-    let (audio_capture, audio_rx) = lumen_audio::AudioCapture::new(lumen_audio::AudioConfig {
-        bitrate_bps: args.audio_bitrate_bps,
-        peer_count: Some(peer_count.clone()),
-        ..Default::default()
-    })?;
-
     // ── Encoder ───────────────────────────────────────────────────────────────
-    let encoder_config = lumen_encode::EncoderConfig {
+    let mut encoder_config = lumen_encode::EncoderConfig {
         width: args.width,
         height: args.height,
         fps: args.fps,
         bitrate_kbps: args.video_bitrate_kbps,
         max_bitrate_kbps: args.max_bitrate_kbps.unwrap_or(args.video_bitrate_kbps * 2),
-        render_node: effective_dri_node,
+        render_node: effective_dri_node.clone(),
         #[cfg(feature = "nvenc")]
-        cuda_device: hardware::resolve_cuda_device(&args),
+        cuda_device: if mirror {
+            None
+        } else {
+            hardware::resolve_cuda_device(&args)
+        },
         ..Default::default()
     };
 
@@ -189,20 +177,18 @@ async fn main() -> Result<()> {
     // creates and drives virtual uinput devices.
     let (gamepad_tx, gamepad_rx) = tokio::sync::mpsc::channel::<lumen_gamepad::GamepadEvent>(64);
     // Haptic commands from the gamepad manager are broadcast back to browsers.
-    let (haptic_tx, haptic_rx) = tokio::sync::mpsc::channel::<(u8, lumen_gamepad::HapticCommand)>(64);
+    let (haptic_tx, haptic_rx) =
+        tokio::sync::mpsc::channel::<(u8, lumen_gamepad::HapticCommand)>(64);
     // Encoder metrics watch channel: encoder writes latest metrics, signaling layer reads.
     let (encoder_metrics_tx, encoder_metrics_rx) =
         tokio::sync::watch::channel(lumen_web::metrics::EncoderMetrics::default());
     // Codec + FPS watch channels: web layer writes, encoder task and compositor read.
-    let (codec_tx, codec_rx) =
-        tokio::sync::watch::channel::<String>("h264".to_string());
+    let (codec_tx, codec_rx) = tokio::sync::watch::channel::<String>("h264".to_string());
     let codec_tx = Arc::new(codec_tx);
-    let (fps_tx, fps_rx) =
-        tokio::sync::watch::channel::<f64>(args.fps);
+    let (fps_tx, fps_rx) = tokio::sync::watch::channel::<f64>(args.fps);
     let fps_tx = Arc::new(fps_tx);
     // Capabilities watch: updated by capabilities_updater task, read by config_handler.
-    let (capabilities_tx, capabilities_rx) =
-        tokio::sync::watch::channel(initial_capabilities);
+    let (capabilities_tx, capabilities_rx) = tokio::sync::watch::channel(initial_capabilities);
 
     // Shared handle to the launch child.  The launch task populates it once
     // the desktop session is up; the exit paths (main's normal exit, the
@@ -211,11 +197,102 @@ async fn main() -> Result<()> {
     let launch_child = ChildRef::default();
 
     // ── Spawn tasks ───────────────────────────────────────────────────────────
-    tasks::spawn_compositor(compositor, launch_pid.clone());
-    tasks::spawn_audio(audio_capture);
+    let mut fatal_shutdown_tx = Some(fatal_shutdown_tx);
+    let _shutdown_keep_alive;
+    let desktop = if let Some(output) = args.hyprland_output.clone() {
+        // The mirror never creates a desktop process or changes monitor geometry.
+        _shutdown_keep_alive = Some(launch_shutdown_tx);
+        let source = hyprland::Source::start(
+            output,
+            input_rx,
+            peer_count.clone(),
+            fps_rx.clone(),
+            keyframe_flag.clone(),
+            fatal_shutdown_tx
+                .take()
+                .ok_or_else(|| anyhow::anyhow!("missing desktop shutdown sender"))?,
+        )
+        .await?;
+        (encoder_config.width, encoder_config.height) = source.size;
+        // Keep the resize sender alive for the encoder; browser requests do not resize a real monitor.
+        tokio::spawn(async move {
+            let _keep_encoder_open = enc_resize_tx;
+            let mut resize_rx = resize_rx;
+            while resize_rx.recv().await.is_some() {}
+        });
+        let cursor = Some(tasks::cursor_event_to_json(
+            &lumen_compositor::CursorEvent::Hidden,
+        ));
+        DesktopSource {
+            frames: source.frames,
+            nested_input: None,
+            cursor: Arc::new(Mutex::new(cursor)),
+            clipboard: Arc::default(),
+            spaces: source.spaces,
+        }
+    } else {
+        let compositor = lumen_compositor::Compositor::new(lumen_compositor::CompositorConfig {
+            width: args.width,
+            height: args.height,
+            target_fps: args.fps,
+            render_node: effective_dri_node,
+            inner_display,
+            peer_count: Some(peer_count.clone()),
+            socket_name_tx: Some(socket_name_tx),
+            fatal_client_shutdown_tx: if args.effective_exit_on_compositor_loss() {
+                fatal_shutdown_tx.take()
+            } else {
+                None
+            },
+            socket_name: Some(socket_name),
+            launch_pid: launch_pid_for_compositor,
+            ..Default::default()
+        })?;
+        let frame_rx = compositor.frame_receiver();
+        let cursor_rx = compositor.cursor_receiver();
+        let clipboard_rx = compositor.clipboard_receiver();
+        let compositor_input_tx = compositor.input_sender();
+        let (audio_capture, audio_rx) = lumen_audio::AudioCapture::new(lumen_audio::AudioConfig {
+            bitrate_bps: args.audio_bitrate_bps,
+            peer_count: Some(peer_count.clone()),
+            ..Default::default()
+        })?;
+        tasks::spawn_compositor(compositor, launch_pid.clone());
+        tasks::spawn_audio(audio_capture);
+        tasks::spawn_fps_bridge(fps_rx.clone(), compositor_input_tx.clone());
+        tasks::spawn_gamepad_manager(gamepad_rx, haptic_tx);
+        let launch_pid_for_task = launch_pid.clone();
+        let launch_cb = move |pid: u32| {
+            launch_pid_for_task.store(pid, std::sync::atomic::Ordering::Relaxed);
+        };
+        let shutdown_keep_alive = tasks::spawn_launch_task(
+            args.effective_launch(),
+            socket_name_rx,
+            launch_shutdown_tx,
+            launch_child.clone(),
+            Some(Box::new(launch_cb)),
+        );
+        tasks::spawn_input_forwarder(input_rx, compositor_input_tx.clone(), gamepad_tx);
+        tasks::spawn_haptic_fanout(haptic_rx, session_manager.clone());
+        tasks::spawn_resize_coordinator(
+            resize_rx,
+            compositor_input_tx.clone(),
+            keyframe_flag.clone(),
+            enc_resize_tx,
+        );
+        tasks::spawn_audio_fanout(audio_rx, session_manager.clone());
+        _shutdown_keep_alive = shutdown_keep_alive;
+        DesktopSource {
+            frames: frame_rx,
+            nested_input: Some(compositor_input_tx),
+            cursor: tasks::spawn_cursor_fanout(cursor_rx, session_manager.clone()),
+            clipboard: tasks::spawn_clipboard_fanout(clipboard_rx, session_manager.clone()),
+            spaces: None,
+        }
+    };
     tasks::spawn_encoder(
         encoder_config,
-        frame_rx,
+        desktop.frames,
         encoded_tx.clone(),
         keyframe_flag.clone(),
         enc_resize_rx,
@@ -223,39 +300,10 @@ async fn main() -> Result<()> {
         Some(encoder_metrics_tx),
         codec_rx.clone(),
         fps_rx.clone(),
+        mirror,
     );
-    tasks::spawn_fps_bridge(fps_rx.clone(), compositor_input_tx.clone());
-    tasks::spawn_capabilities_updater(
-        codec_rx,
-        fps_rx,
-        capabilities_tx,
-    );
-    tasks::spawn_gamepad_manager(gamepad_rx, haptic_tx);
-    let launch_child_for_task = launch_child.clone();
-    let launch_pid_for_task = launch_pid.clone();
-    let launch_cb = move |pid: u32| {
-        // Tell the fatal-exit tracker which subtree counts as "the desktop".
-        launch_pid_for_task.store(pid, std::sync::atomic::Ordering::Relaxed);
-    };
-    let _shutdown_keep_alive = tasks::spawn_launch_task(
-        args.effective_launch(),
-        socket_name_rx,
-        launch_shutdown_tx,
-        launch_child_for_task,
-        Some(Box::new(launch_cb)),
-    );
-    tasks::spawn_input_forwarder(input_rx, compositor_input_tx.clone(), gamepad_tx);
-    tasks::spawn_haptic_fanout(haptic_rx, session_manager.clone());
-    tasks::spawn_resize_coordinator(
-        resize_rx,
-        compositor_input_tx.clone(),
-        keyframe_flag.clone(),
-        enc_resize_tx,
-    );
-    tasks::spawn_audio_fanout(audio_rx, session_manager.clone());
+    tasks::spawn_capabilities_updater(codec_rx, fps_rx, capabilities_tx);
     tasks::spawn_video_fanout(encoded_tx, session_manager.clone());
-    let last_cursor_json = tasks::spawn_cursor_fanout(cursor_rx, session_manager.clone());
-    let last_clipboard_json = tasks::spawn_clipboard_fanout(clipboard_rx, session_manager.clone());
     let system_metrics_rx = tasks::spawn_system_monitor();
 
     // ── Web server ────────────────────────────────────────────────────────────
@@ -269,12 +317,14 @@ async fn main() -> Result<()> {
         session_manager,
         input_tx,
         keyframe_flag,
-        last_cursor_json,
-        last_clipboard_json,
+        last_cursor_json: desktop.cursor,
+        last_clipboard_json: desktop.clipboard,
         resize_tx,
         auth,
         ice_servers: turn_setup.ice_servers,
         ice_relay_only: args.ssh,
+        desktop_access,
+        spaces: desktop.spaces,
         hostname: args.hostname,
         shutdown_signal: Some(combined_shutdown_rx),
         encoder_metrics_rx: Some(encoder_metrics_rx),
@@ -311,7 +361,9 @@ async fn main() -> Result<()> {
     // the next lumen instance).  Then force-exit the process to clean up
     // threads that don't have explicit stop signals (audio capture).
     tracing::info!("Web server stopped; shutting down");
-    compositor_input_tx.stop();
+    if let Some(compositor_input) = desktop.nested_input {
+        compositor_input.stop();
+    }
     let pid = launch_pid.load(std::sync::atomic::Ordering::Relaxed);
     kill_session(if pid != 0 { Some(pid) } else { None });
     std::process::exit(0);

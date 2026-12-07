@@ -21,16 +21,21 @@
     <canvas id="perf-canvas"></canvas>
   </div>
 
-  <div id="tray-trigger" title="Open Controls"></div>
+  <button type="button" id="tray-trigger" aria-label="Controls" aria-controls="tray" aria-expanded="false" title="Open Controls"></button>
 
   <div id="fullscreen-hint">Hold <kbd>Esc</kbd> to exit fullscreen</div>
 
-  <div id="tray">
+  <div id="tray" inert>
     <div id="controls">
       <button id="btn-connect-toggle">Connect</button>
       <button id="btn-fullscreen" disabled title="Enter fullscreen mode. In Chromium, system keys like Escape and Super are captured for the compositor.">⛶ Fullscreen</button>
     </div>
     <div id="status">Idle</div>
+    <section id="spaces-picker" aria-labelledby="spaces-heading" hidden>
+      <h2 id="spaces-heading" class="tray-label">Spaces</h2>
+      <div id="spaces-list"></div>
+      <p id="spaces-status" role="status"></p>
+    </section>
     <div id="display-section">
       <div class="tray-label">Display<i class="help-icon" title="Controls the compositor output resolution. Auto follows your browser window; Fixed locks to a specific size.">ⓘ</i></div>
       <div id="display-mode-toggle">
@@ -127,6 +132,7 @@
   <script type="module">
     import { LumenClient } from './lumen-client.mjs';
     import { LumenUI }     from './lumen-ui.mjs';
+    import { installSpacesPicker } from './ui/spaces.mjs';
 
     const client = new LumenClient();
     new LumenUI(client, {
@@ -159,6 +165,20 @@
       uiScaleToggle:        document.getElementById('ui-scale-toggle'),
       gamepadList:          document.getElementById('gamepad-list'),
     });
+    const tray = document.getElementById('tray');
+    const trigger = document.getElementById('tray-trigger');
+    const setTrayOpen = (open) => {
+      if (!open && tray.contains(document.activeElement)) trigger.focus({ preventScroll: true });
+      tray.classList.toggle('open', open);
+      tray.inert = !open;
+      trigger.classList.toggle('tray-open', open);
+      trigger.setAttribute('aria-expanded', String(open));
+      trigger.title = open ? 'Close Controls' : 'Open Controls';
+    };
+    const refreshSpaces = installSpacesPicker(
+      client, document.getElementById('spaces-picker'), document.getElementById('video'),
+      () => setTrayOpen(false),
+    );
 
     // Auto-connect on page load.
     client.connect();
@@ -169,27 +189,24 @@
     }
 
     // Tray toggle logic
-    const tray = document.getElementById('tray');
-    const trigger = document.getElementById('tray-trigger');
-    trigger.onclick = (e) => {
-      tray.classList.toggle('open');
-      trigger.classList.toggle('tray-open');
-      e.stopPropagation();
+    trigger.onclick = () => {
+      const open = !tray.classList.contains('open');
+      setTrayOpen(open);
+      if (open) refreshSpaces();
     };
-    // Close tray if clicking outside (mouse)
-    document.addEventListener('click', (e) => {
+    const closeOutside = (e) => {
       if (!tray.contains(e.target) && e.target !== trigger) {
-        tray.classList.remove('open');
-        trigger.classList.remove('tray-open');
+        setTrayOpen(false);
+      }
+    };
+    document.addEventListener('click', closeOutside);
+    document.addEventListener('touchstart', closeOutside, { passive: true });
+    tray.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setTrayOpen(false);
       }
     });
-    // Close tray if touching outside (touch — click is suppressed by preventDefault in video handlers)
-    document.addEventListener('touchstart', (e) => {
-      if (!tray.contains(e.target) && e.target !== trigger) {
-        tray.classList.remove('open');
-        trigger.classList.remove('tray-open');
-      }
-    }, { passive: true });
   </script>
 </body>
 </html>

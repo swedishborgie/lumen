@@ -37,3 +37,36 @@ pub struct WorkspaceRequest {
     /// unless the backend really produced it.
     pub reply: tokio::sync::oneshot::Sender<Result<WorkspaceList, String>>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_list_serializes_with_spaces_key() {
+        let list = WorkspaceList {
+            active: Some(1),
+            workspaces: vec![Workspace {
+                id: 1,
+                name: "web".into(),
+                monitor: "DP-1".into(),
+                windows: 3,
+            }],
+        };
+        let json = serde_json::to_string(&list).unwrap();
+        // The browser protocol expects "spaces", not "workspaces".
+        assert!(json.contains(r#""spaces":["#));
+        assert!(!json.contains(r#""workspaces":"#));
+        assert!(json.contains(r#""name":"web""#));
+    }
+
+    #[test]
+    fn workspace_list_active_none_serializes() {
+        let list = WorkspaceList {
+            active: None,
+            workspaces: vec![],
+        };
+        let json = serde_json::to_string(&list).unwrap();
+        assert!(json.contains(r#""active":null"#));
+    }
+}

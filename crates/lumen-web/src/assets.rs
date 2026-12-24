@@ -38,3 +38,31 @@ fn serve_asset(path: &str) -> Response<Body> {
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn index_handler_serves_html() {
+        let resp = index_handler().await.into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let ct = resp.headers().get(header::CONTENT_TYPE).unwrap();
+        assert!(ct.to_str().unwrap().contains("text/html"));
+    }
+
+    #[tokio::test]
+    async fn unknown_asset_is_not_found() {
+        let uri = Uri::from_static("/definitely-not-a-real-file.js");
+        let resp = static_file_handler(uri).await.into_response();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn known_js_asset_is_served() {
+        // lumen-client.mjs is served by the static file server.
+        let uri = Uri::from_static("/lumen-client.mjs");
+        let resp = static_file_handler(uri).await.into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+}

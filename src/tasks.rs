@@ -833,3 +833,75 @@ fn read_mem_info() -> (Option<u32>, Option<u32>) {
         _ => (None, None),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lumen_compositor::{ClipboardEvent, CursorEvent};
+    use bytes::Bytes;
+
+    #[test]
+    fn cursor_default_encodes_kind() {
+        let json = cursor_event_to_json(&CursorEvent::Default);
+        let s = String::from_utf8(json).unwrap();
+        assert!(s.contains(r#""kind":"default""#));
+        assert!(s.contains(r#""type":"cursor_update""#));
+    }
+
+    #[test]
+    fn cursor_named_includes_css_value() {
+        let json = cursor_event_to_json(&CursorEvent::Named("pointer".into()));
+        let s = String::from_utf8(json).unwrap();
+        assert!(s.contains(r#""kind":"named""#));
+        assert!(s.contains(r#""css":"pointer""#));
+    }
+
+    #[test]
+    fn cursor_hidden_encodes_kind() {
+        let json = cursor_event_to_json(&CursorEvent::Hidden);
+        let s = String::from_utf8(json).unwrap();
+        assert!(s.contains(r#""kind":"hidden""#));
+    }
+
+    #[test]
+    fn cursor_image_base64_encodes_rgba() {
+        // 1x1 red pixel: RGBA = FF 00 00 FF
+        let rgba = Bytes::from_static(&[0xFF, 0x00, 0x00, 0xFF]);
+        let ev = CursorEvent::Image {
+            width: 1,
+            height: 1,
+            hotspot_x: 0,
+            hotspot_y: 0,
+            rgba,
+        };
+        let json = cursor_event_to_json(&ev);
+        let s = String::from_utf8(json).unwrap();
+        assert!(s.contains(r#""kind":"image""#));
+        assert!(s.contains(r#""w":1"#));
+        assert!(s.contains(r#""h":1"#));
+        // base64 of FF 00 00 FF is "/wAA/w==".
+        assert!(s.contains(r#""data":"/wAA/w==""#));
+    }
+
+    #[test]
+    fn clipboard_text_encodes_json_string() {
+        let json = clipboard_event_to_json(&ClipboardEvent::Text("hello".into())).unwrap();
+        let s = String::from_utf8(json).unwrap();
+        assert!(s.contains(r#""type":"clipboard_update""#));
+        assert!(s.contains(r#""text":"hello""#));
+    }
+
+    #[test]
+    fn clipboard_text_escapes_special_characters() {
+        // Quotes and backslashes must be JSON-escaped, not emitted raw.
+        let json = clipboard_event_to_json(&ClipboardEvent::Text("a\"b\\c".into())).unwrap();
+        let s = String::from_utf8(json).unwrap();
+        assert!(s.contains(r#"\""#));
+        assert!(s.contains(r"\\"));
+    }
+
+    #[test]
+    fn clipboard_cleared_returns_none() {
+        assert!(clipboard_event_to_json(&ClipboardEvent::Cleared).is_none());
+    }
+}

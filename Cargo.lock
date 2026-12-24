@@ -2194,6 +2194,7 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "bindgen 0.69.5",
+ "bytes",
  "clap",
  "hostname",
  "libc",

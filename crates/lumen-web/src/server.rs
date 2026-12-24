@@ -267,3 +267,29 @@ async fn watch_tls_cert(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auth_mode_name_maps_each_variant() {
+        assert_eq!(auth_mode_name(&AuthConfig::None), "none");
+        assert_eq!(auth_mode_name(&AuthConfig::Basic), "basic");
+        assert_eq!(
+            auth_mode_name(&AuthConfig::Bearer {
+                token: "secret".into()
+            }),
+            "bearer"
+        );
+        // OAuth2 has several fields; construct a minimal one.
+        let oauth = AuthConfig::OAuth2 {
+            issuer_url: "https://id.example.com".into(),
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            redirect_uri: "https://lumen.example.com/auth/callback".into(),
+            expected_subject: "user-1".into(),
+        };
+        assert_eq!(auth_mode_name(&oauth), "oauth2");
+    }
+}

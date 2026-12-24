@@ -152,7 +152,9 @@ impl GamepadManager {
     /// Create a new manager.  This does **not** open `/dev/uinput` yet; devices
     /// are created on demand when [`GamepadEvent::Connected`] is received.
     pub fn new() -> Self {
-        Self { devices: HashMap::new() }
+        Self {
+            devices: HashMap::new(),
+        }
     }
 
     /// Process a single gamepad event, updating or creating virtual devices as
@@ -167,7 +169,13 @@ impl GamepadManager {
 
     fn try_handle_event(&mut self, event: GamepadEvent) -> Result<(), GamepadError> {
         match event {
-            GamepadEvent::Connected { index, name, mapping, buttons, axes } => {
+            GamepadEvent::Connected {
+                index,
+                name,
+                mapping,
+                buttons,
+                axes,
+            } => {
                 debug!("GamepadManager: Connected index={index} name={name:?} mapping={mapping:?}");
                 self.connect(index, &name, &mapping, buttons, axes)
             }
@@ -175,7 +183,12 @@ impl GamepadManager {
                 debug!("GamepadManager: Disconnected index={index}");
                 self.disconnect(index)
             }
-            GamepadEvent::Button { index, button, value, pressed } => {
+            GamepadEvent::Button {
+                index,
+                button,
+                value,
+                pressed,
+            } => {
                 trace!("GamepadManager: Button index={index} button={button} value={value} pressed={pressed}");
                 self.button(index, button, value, pressed)
             }
@@ -216,7 +229,10 @@ impl GamepadManager {
                 full
             } else {
                 // Find the last valid char boundary at or before MAX.
-                let boundary = (0..=MAX).rev().find(|&i| full.is_char_boundary(i)).unwrap_or(0);
+                let boundary = (0..=MAX)
+                    .rev()
+                    .find(|&i| full.is_char_boundary(i))
+                    .unwrap_or(0);
                 full[..boundary].to_string()
             }
         };
@@ -237,7 +253,13 @@ impl GamepadManager {
         Ok(())
     }
 
-    fn button(&mut self, index: u8, button: u8, value: f32, pressed: bool) -> Result<(), GamepadError> {
+    fn button(
+        &mut self,
+        index: u8,
+        button: u8,
+        value: f32,
+        pressed: bool,
+    ) -> Result<(), GamepadError> {
         let dev = self
             .devices
             .get_mut(&index)

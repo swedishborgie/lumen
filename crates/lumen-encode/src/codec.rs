@@ -33,7 +33,9 @@ impl std::str::FromStr for VideoCodec {
             "h265" | "hevc" => Ok(Self::H265),
             "vp9" => Ok(Self::Vp9),
             "av1" => Ok(Self::Av1),
-            other => Err(format!("unknown codec {other:?}; expected h264, h265, vp9, or av1")),
+            other => Err(format!(
+                "unknown codec {other:?}; expected h264, h265, vp9, or av1"
+            )),
         }
     }
 }

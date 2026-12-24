@@ -251,7 +251,9 @@ mod tests {
         let addrs = session.local_candidate_addrs();
         let port = addrs.iter().find(|a| a.ip().is_loopback()).unwrap().port();
         anyhow::ensure!(
-            addrs.iter().any(|a| *a == std::net::SocketAddr::new(tailnet, port)),
+            addrs
+                .iter()
+                .any(|a| *a == std::net::SocketAddr::new(tailnet, port)),
             "tailnet IP must be advertised as a host candidate: {:?}",
             addrs
         );

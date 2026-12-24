@@ -42,7 +42,16 @@ impl AudioCapture {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let bitrate = Arc::new(AtomicI32::new(config.bitrate_bps));
         let peer_count = config.peer_count.clone();
-        Ok((Self { config, packet_tx, stop_flag, bitrate, peer_count }, packet_rx))
+        Ok((
+            Self {
+                config,
+                packet_tx,
+                stop_flag,
+                bitrate,
+                peer_count,
+            },
+            packet_rx,
+        ))
     }
 
     /// Returns a handle for updating the encoder bitrate at runtime.
@@ -118,7 +127,10 @@ impl AudioCapture {
             // Dynamic bitrate update.
             let current_bitrate = self.bitrate.load(Ordering::Relaxed);
             if current_bitrate != last_bitrate {
-                if encoder.set_bitrate(opus::Bitrate::Bits(current_bitrate)).is_ok() {
+                if encoder
+                    .set_bitrate(opus::Bitrate::Bits(current_bitrate))
+                    .is_ok()
+                {
                     tracing::debug!(
                         "Opus bitrate updated: {} → {} bps",
                         last_bitrate,
@@ -163,17 +175,15 @@ impl AudioCapture {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                     continue;
                 }
-                Some(s) => {
-                    match s.pcm_rx.recv_timeout(std::time::Duration::from_millis(50)) {
-                        Ok(f) => f,
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                            tracing::warn!("PipeWire PCM channel disconnected");
-                            sink = None;
-                            continue;
-                        }
+                Some(s) => match s.pcm_rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                    Ok(f) => f,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        tracing::warn!("PipeWire PCM channel disconnected");
+                        sink = None;
+                        continue;
                     }
-                }
+                },
             };
 
             pcm_buf.extend_from_slice(&frame.samples);
@@ -222,4 +232,3 @@ impl AudioCapture {
         Ok(())
     }
 }
-

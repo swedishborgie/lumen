@@ -73,9 +73,7 @@ impl PipeWireSink {
         let thread = std::thread::Builder::new()
             .name("lumen-pipewire".into())
             .spawn(move || {
-                if let Err(e) =
-                    run_pw_thread(sample_rate, channels, pcm_tx, ctrl_rx, ready_tx)
-                {
+                if let Err(e) = run_pw_thread(sample_rate, channels, pcm_tx, ctrl_rx, ready_tx) {
                     tracing::error!("PipeWire thread exited with error: {e:#}");
                 }
             })
@@ -87,7 +85,11 @@ impl PipeWireSink {
             .context("PipeWire thread dropped ready channel unexpectedly")?
             .context("PipeWire thread failed to initialise")?;
 
-        Ok(Self { thread: Some(thread), control_tx: ctrl_tx, pcm_rx })
+        Ok(Self {
+            thread: Some(thread),
+            control_tx: ctrl_tx,
+            pcm_rx,
+        })
     }
 
     /// Signal the PipeWire thread to set this sink as the system default.
@@ -127,8 +129,8 @@ fn run_pw_thread(
 ) -> Result<()> {
     pw::init();
 
-    let mainloop = pw::main_loop::MainLoopRc::new(None)
-        .context("Failed to create PipeWire main loop")?;
+    let mainloop =
+        pw::main_loop::MainLoopRc::new(None).context("Failed to create PipeWire main loop")?;
     let context = pw::context::ContextRc::new(&mainloop, None)
         .context("Failed to create PipeWire context")?;
     let core = context
@@ -266,7 +268,9 @@ fn run_pw_thread(
             }
         })
         .process(|stream, pcm_tx| {
-            let Some(mut buf) = stream.dequeue_buffer() else { return };
+            let Some(mut buf) = stream.dequeue_buffer() else {
+                return;
+            };
             let datas = buf.datas_mut();
             if datas.is_empty() {
                 return;
@@ -296,7 +300,7 @@ fn run_pw_thread(
 
     let obj = pw::spa::pod::Object {
         type_: pw::spa::utils::SpaTypes::ObjectParamFormat.as_raw(),
-        id:    ParamType::EnumFormat.as_raw(),
+        id: ParamType::EnumFormat.as_raw(),
         properties: audio_info.into(),
     };
     let pod_bytes: Vec<u8> = pw::spa::pod::serialize::PodSerializer::serialize(
@@ -306,8 +310,7 @@ fn run_pw_thread(
     .context("Failed to serialise SPA audio format pod")?
     .0
     .into_inner();
-    let mut params = [Pod::from_bytes(&pod_bytes)
-        .context("Failed to build SPA Pod from bytes")?];
+    let mut params = [Pod::from_bytes(&pod_bytes).context("Failed to build SPA Pod from bytes")?];
 
     stream
         .connect(

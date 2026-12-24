@@ -4,28 +4,21 @@
 //! (DMA-BUF via GlesRenderer, or Vec<u8> via PixmanRenderer), then emit a
 //! CapturedFrame for the encoder.
 
+use bytes::Bytes;
 use smithay::{
     backend::renderer::{
-        damage::OutputDamageTracker,
-        element::RenderElementStates,
-        gles::GlesRenderer,
-        pixman::PixmanRenderer,
-        Bind,
+        damage::OutputDamageTracker, element::RenderElementStates, gles::GlesRenderer,
+        pixman::PixmanRenderer, Bind,
     },
     desktop::utils::{
-        send_frames_surface_tree,
-        surface_presentation_feedback_flags_from_states,
+        send_frames_surface_tree, surface_presentation_feedback_flags_from_states,
         OutputPresentationFeedback,
     },
     output::Output,
     reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
     utils::{Monotonic, Time},
-    wayland::{
-        presentation::Refresh,
-        seat::WaylandFocus,
-    },
+    wayland::{presentation::Refresh, seat::WaylandFocus},
 };
-use bytes::Bytes;
 use std::time::{Duration, Instant};
 
 use crate::state::AppState;
@@ -50,9 +43,25 @@ pub fn render_and_capture(state: &mut AppState, damage_tracker: &mut OutputDamag
     }
 
     let render_states = if state.use_gpu {
-        render_gles(state, damage_tracker, &output, now_ms, captured_at, width, height)
+        render_gles(
+            state,
+            damage_tracker,
+            &output,
+            now_ms,
+            captured_at,
+            width,
+            height,
+        )
     } else {
-        render_pixman(state, damage_tracker, &output, now_ms, captured_at, width, height)
+        render_pixman(
+            state,
+            damage_tracker,
+            &output,
+            now_ms,
+            captured_at,
+            width,
+            height,
+        )
     };
 
     let time = Duration::from_millis(now_ms);
@@ -80,7 +89,9 @@ pub fn render_and_capture(state: &mut AppState, damage_tracker: &mut OutputDamag
                     &mut feedback,
                     // lumen has one output; all surfaces are on it.
                     |_, _| Some(output_ref.clone()),
-                    |surface, _| surface_presentation_feedback_flags_from_states(surface, None, &states),
+                    |surface, _| {
+                        surface_presentation_feedback_flags_from_states(surface, None, &states)
+                    },
                 );
             }
         }
@@ -120,7 +131,10 @@ fn render_gles(
 
     let elements = match collect_elements_gles(&mut renderer, &state.space, output) {
         Some(e) => e,
-        None => { state.gles_renderer = Some(renderer); return None; }
+        None => {
+            state.gles_renderer = Some(renderer);
+            return None;
+        }
     };
 
     if state.offscreen_buffers.is_empty() {
@@ -161,7 +175,13 @@ fn render_gles(
     // age=0: always do a full repaint.  The VA-API encoder processes the entire
     // NV12 frame regardless of damage, so partial repaints offer no benefit on
     // the GPU path and the extra bookkeeping just adds complexity.
-    match damage_tracker.render_output(&mut renderer, &mut target, 0, &elements, [0.05, 0.05, 0.05, 1.0]) {
+    match damage_tracker.render_output(
+        &mut renderer,
+        &mut target,
+        0,
+        &elements,
+        [0.05, 0.05, 0.05, 1.0],
+    ) {
         Ok(result) => {
             // Flush pending GL commands so the compositor's write fence is submitted
             // promptly before the render target is unbound.  glFlush (non-blocking)
@@ -195,11 +215,16 @@ fn collect_elements_gles(
     renderer: &mut GlesRenderer,
     space: &smithay::desktop::Space<smithay::desktop::Window>,
     output: &Output,
-) -> Option<Vec<smithay::desktop::space::SpaceRenderElements<
-    GlesRenderer,
-    smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<GlesRenderer>,
->>> {
-    space.render_elements_for_output(renderer, output, 1.0)
+) -> Option<
+    Vec<
+        smithay::desktop::space::SpaceRenderElements<
+            GlesRenderer,
+            smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<GlesRenderer>,
+        >,
+    >,
+> {
+    space
+        .render_elements_for_output(renderer, output, 1.0)
         .map_err(|e| tracing::warn!("render_elements_for_output (gles) error: {:?}", e))
         .ok()
 }
@@ -224,7 +249,10 @@ fn render_pixman(
 
     let elements = match collect_elements_pixman(&mut renderer, &state.space, output) {
         Some(e) => e,
-        None => { state.pixman_renderer = Some(renderer); return None; }
+        None => {
+            state.pixman_renderer = Some(renderer);
+            return None;
+        }
     };
 
     // Create a Pixman image backed directly by our frame_buffer Vec.
@@ -276,9 +304,13 @@ fn render_pixman(
             // Log element count and first pixel to diagnose black frames.
             if state.frame_counter % 150 == 0 {
                 let first_pixel = if state.frame_buffer.len() >= 4 {
-                    format!("BGRA({},{},{},{})",
-                        state.frame_buffer[0], state.frame_buffer[1],
-                        state.frame_buffer[2], state.frame_buffer[3])
+                    format!(
+                        "BGRA({},{},{},{})",
+                        state.frame_buffer[0],
+                        state.frame_buffer[1],
+                        state.frame_buffer[2],
+                        state.frame_buffer[3]
+                    )
                 } else {
                     "?".into()
                 };
@@ -312,10 +344,16 @@ fn collect_elements_pixman(
     renderer: &mut PixmanRenderer,
     space: &smithay::desktop::Space<smithay::desktop::Window>,
     output: &Output,
-) -> Option<Vec<smithay::desktop::space::SpaceRenderElements<
-    PixmanRenderer,
-    smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<PixmanRenderer>,
->>> {
+) -> Option<
+    Vec<
+        smithay::desktop::space::SpaceRenderElements<
+            PixmanRenderer,
+            smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<
+                PixmanRenderer,
+            >,
+        >,
+    >,
+> {
     match space.render_elements_for_output(renderer, output, 1.0) {
         Ok(elements) => {
             tracing::debug!(count = elements.len(), "Pixman render elements");

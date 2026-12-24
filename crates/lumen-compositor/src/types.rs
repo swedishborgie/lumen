@@ -1,8 +1,8 @@
+use bytes::Bytes;
+use smithay::backend::allocator::dmabuf::Dmabuf;
 use std::path::PathBuf;
 use std::sync::{atomic::AtomicUsize, Arc};
 use std::time::Instant;
-use bytes::Bytes;
-use smithay::backend::allocator::dmabuf::Dmabuf;
 use tokio::sync::oneshot;
 
 /// Configuration for the Wayland compositor.

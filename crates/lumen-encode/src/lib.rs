@@ -9,15 +9,21 @@
 
 pub mod codec;
 pub mod encoder;
+#[cfg(feature = "nvenc")]
+pub mod nvenc;
 pub mod software;
 pub mod vaapi;
 pub mod yuv;
-#[cfg(feature = "nvenc")]
-pub mod nvenc;
 
 pub use codec::VideoCodec;
 
 #[cfg(feature = "nvenc")]
-pub use encoder::{create_encoder, probe_nvenc, probe_vaapi, probe_supported_vaapi_codecs, EncoderConfig, EncodedFrame, VideoEncoder};
+pub use encoder::{
+    create_encoder, probe_nvenc, probe_supported_vaapi_codecs, probe_vaapi, EncodedFrame,
+    EncoderConfig, VideoEncoder,
+};
 #[cfg(not(feature = "nvenc"))]
-pub use encoder::{create_encoder, probe_vaapi, probe_supported_vaapi_codecs, EncoderConfig, EncodedFrame, VideoEncoder};
+pub use encoder::{
+    create_encoder, probe_supported_vaapi_codecs, probe_vaapi, EncodedFrame, EncoderConfig,
+    VideoEncoder,
+};

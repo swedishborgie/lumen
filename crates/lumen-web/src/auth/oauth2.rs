@@ -17,18 +17,18 @@ use std::{
 
 use anyhow::Result;
 use axum::{
-    Extension,
     extract::{Query, Request},
-    http::{StatusCode, header},
+    http::{header, StatusCode},
     middleware::Next,
     response::{IntoResponse, Redirect, Response},
+    Extension,
 };
 use cookie::{Cookie, SameSite};
 use openidconnect::{
+    core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetadata},
     AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointMaybeSet, EndpointNotSet,
     EndpointSet, IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope,
     TokenResponse,
-    core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetadata},
 };
 
 /// `CoreClient` type produced by `from_provider_metadata` + `set_redirect_uri`.
@@ -88,12 +88,10 @@ impl OidcState {
             .build()
             .map_err(|e| anyhow::anyhow!("Failed to build HTTP client: {e}"))?;
 
-        let provider_metadata = CoreProviderMetadata::discover_async(
-            IssuerUrl::new(issuer_url)?,
-            &http_client,
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("OIDC discovery failed: {e}"))?;
+        let provider_metadata =
+            CoreProviderMetadata::discover_async(IssuerUrl::new(issuer_url)?, &http_client)
+                .await
+                .map_err(|e| anyhow::anyhow!("OIDC discovery failed: {e}"))?;
 
         let client = CoreClient::from_provider_metadata(
             provider_metadata,
@@ -215,7 +213,9 @@ fn redirect_to_provider(oidc: Arc<OidcState>) -> Response {
 
     let mut response = Redirect::temporary(auth_url.as_str()).into_response();
     if let Ok(cookie_val) = set_cookie_header(&token).parse() {
-        response.headers_mut().insert(header::SET_COOKIE, cookie_val);
+        response
+            .headers_mut()
+            .insert(header::SET_COOKIE, cookie_val);
     }
     response
 }
@@ -277,7 +277,10 @@ pub async fn callback_handler(
         Ok(req) => req,
         Err(e) => {
             tracing::warn!("OAuth2 token exchange config error: {e:?}");
-            return (StatusCode::INTERNAL_SERVER_ERROR, "OIDC configuration error")
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "OIDC configuration error",
+            )
                 .into_response();
         }
     };
@@ -338,4 +341,3 @@ pub async fn callback_handler(
     tracing::info!(subject, "OAuth2 login successful");
     Redirect::to("/").into_response()
 }
-

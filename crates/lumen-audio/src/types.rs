@@ -1,5 +1,5 @@
-use std::sync::{atomic::AtomicUsize, Arc};
 use bytes::Bytes;
+use std::sync::{atomic::AtomicUsize, Arc};
 
 /// Configuration for the PipeWire audio capture and Opus encoder.
 #[derive(Debug, Clone)]

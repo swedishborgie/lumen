@@ -6,7 +6,11 @@
 //! provided the compositor uses Pixman and the software x264 encoder is selected
 //! instead — there is no mixed-mode where this encoder receives RGBA frames.
 // FFI with ffmpeg-sys-next uses many intentional numeric casts.
-#![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_possible_wrap)]
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
 
 use std::collections::VecDeque;
 use std::ffi::CString;
@@ -40,15 +44,21 @@ struct AvFramePtr(*mut AVFrame);
 impl AvFramePtr {
     unsafe fn alloc() -> Result<Self> {
         let p = av_frame_alloc();
-        if p.is_null() { bail!("av_frame_alloc failed"); }
+        if p.is_null() {
+            bail!("av_frame_alloc failed");
+        }
         Ok(Self(p))
     }
-    fn as_mut(&mut self) -> *mut AVFrame { self.0 }
+    fn as_mut(&mut self) -> *mut AVFrame {
+        self.0
+    }
 }
 impl Drop for AvFramePtr {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            unsafe { av_frame_free(&mut self.0); }
+            unsafe {
+                av_frame_free(&mut self.0);
+            }
         }
     }
 }
@@ -58,15 +68,21 @@ struct AvPacketPtr(*mut AVPacket);
 impl AvPacketPtr {
     unsafe fn alloc() -> Result<Self> {
         let p = av_packet_alloc();
-        if p.is_null() { bail!("av_packet_alloc failed"); }
+        if p.is_null() {
+            bail!("av_packet_alloc failed");
+        }
         Ok(Self(p))
     }
-    fn as_mut(&mut self) -> *mut AVPacket { self.0 }
+    fn as_mut(&mut self) -> *mut AVPacket {
+        self.0
+    }
 }
 impl Drop for AvPacketPtr {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            unsafe { av_packet_free(&mut self.0); }
+            unsafe {
+                av_packet_free(&mut self.0);
+            }
         }
     }
 }
@@ -75,12 +91,12 @@ pub struct VaapiEncoder {
     /// Unique ID for correlating log messages across creation, encode errors, and drop.
     encoder_id: u64,
     codec_ctx: *mut AVCodecContext,
-    hw_device_ctx: *mut AVBufferRef,      // VAAPI device (derived from DRM when possible)
-    hw_frames_ctx: *mut AVBufferRef,      // VAAPI NV12 frames pool for the encoder
+    hw_device_ctx: *mut AVBufferRef, // VAAPI device (derived from DRM when possible)
+    hw_frames_ctx: *mut AVBufferRef, // VAAPI NV12 frames pool for the encoder
 
     // Zero-copy DMA-BUF path
-    drm_device_ctx: *mut AVBufferRef,     // DRM device context
-    drm_frames_ctx: *mut AVBufferRef,     // DRM hw_frames_ctx (ARGB8888/BGRA, no pool)
+    drm_device_ctx: *mut AVBufferRef, // DRM device context
+    drm_frames_ctx: *mut AVBufferRef, // DRM hw_frames_ctx (ARGB8888/BGRA, no pool)
     filter_graph: *mut AVFilterGraph,
     filter_buffersrc: *mut AVFilterContext,
     filter_buffersink: *mut AVFilterContext,
@@ -121,7 +137,9 @@ unsafe impl Send for VaapiEncoder {}
 
 impl VaapiEncoder {
     pub fn new(config: &crate::encoder::EncoderConfig) -> Result<Self> {
-        let render_node = config.render_node.as_ref()
+        let render_node = config
+            .render_node
+            .as_ref()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| "/dev/dri/renderD128".to_owned());
 
@@ -129,8 +147,8 @@ impl VaapiEncoder {
         let h = config.height as i32;
 
         unsafe {
-            let device_path = CString::new(render_node.as_str())
-                .context("Invalid render node path")?;
+            let device_path =
+                CString::new(render_node.as_str()).context("Invalid render node path")?;
 
             // ----------------------------------------------------------------
             // 1. DRM device (needed for zero-copy DMA-BUF import)
@@ -144,7 +162,10 @@ impl VaapiEncoder {
                 0,
             );
             if ret < 0 {
-                tracing::warn!("Failed to create DRM device context ({}), DMA-BUF zero-copy unavailable", ret);
+                tracing::warn!(
+                    "Failed to create DRM device context ({}), DMA-BUF zero-copy unavailable",
+                    ret
+                );
             }
 
             // ----------------------------------------------------------------
@@ -177,8 +198,14 @@ impl VaapiEncoder {
                     0,
                 );
                 if ret < 0 {
-                    if !drm_device_ctx.is_null() { av_buffer_unref(&mut drm_device_ctx); }
-                    bail!("av_hwdevice_ctx_create (VAAPI) failed for {}: error {}", render_node, ret);
+                    if !drm_device_ctx.is_null() {
+                        av_buffer_unref(&mut drm_device_ctx);
+                    }
+                    bail!(
+                        "av_hwdevice_ctx_create (VAAPI) failed for {}: error {}",
+                        render_node,
+                        ret
+                    );
                 }
                 if !derived {
                     tracing::debug!("Using standalone VAAPI device (DRM derivation unavailable)");
@@ -193,21 +220,27 @@ impl VaapiEncoder {
             let vaapi_codec_name = match config.codec {
                 crate::codec::VideoCodec::H264 => c"h264_vaapi",
                 crate::codec::VideoCodec::H265 => c"hevc_vaapi",
-                crate::codec::VideoCodec::Vp9  => c"vp9_vaapi",
-                crate::codec::VideoCodec::Av1  => c"av1_vaapi",
+                crate::codec::VideoCodec::Vp9 => c"vp9_vaapi",
+                crate::codec::VideoCodec::Av1 => c"av1_vaapi",
             };
             let codec = avcodec_find_encoder_by_name(vaapi_codec_name.as_ptr());
             if codec.is_null() {
                 av_buffer_unref(&mut hw_device_ctx);
-                if !drm_device_ctx.is_null() { av_buffer_unref(&mut drm_device_ctx); }
-                bail!("{} codec not found — is ffmpeg built with VA-API support?",
-                    vaapi_codec_name.to_str().unwrap_or("?"));
+                if !drm_device_ctx.is_null() {
+                    av_buffer_unref(&mut drm_device_ctx);
+                }
+                bail!(
+                    "{} codec not found — is ffmpeg built with VA-API support?",
+                    vaapi_codec_name.to_str().unwrap_or("?")
+                );
             }
 
             let codec_ctx = avcodec_alloc_context3(codec);
             if codec_ctx.is_null() {
                 av_buffer_unref(&mut hw_device_ctx);
-                if !drm_device_ctx.is_null() { av_buffer_unref(&mut drm_device_ctx); }
+                if !drm_device_ctx.is_null() {
+                    av_buffer_unref(&mut drm_device_ctx);
+                }
                 bail!("avcodec_alloc_context3 failed");
             }
 
@@ -215,7 +248,10 @@ impl VaapiEncoder {
             (*codec_ctx).height = h;
             (*codec_ctx).pix_fmt = AVPixelFormat::AV_PIX_FMT_VAAPI;
             (*codec_ctx).time_base = AVRational { num: 1, den: 1000 };
-            (*codec_ctx).framerate = AVRational { num: config.fps as i32, den: 1 };
+            (*codec_ctx).framerate = AVRational {
+                num: config.fps as i32,
+                den: 1,
+            };
             (*codec_ctx).gop_size = config.fps as i32;
             (*codec_ctx).max_b_frames = 0;
             (*codec_ctx).bit_rate = (config.bitrate_kbps as i64) * 1000;
@@ -229,7 +265,9 @@ impl VaapiEncoder {
             if hw_frames_ref.is_null() {
                 avcodec_free_context(&mut (codec_ctx as *mut _));
                 av_buffer_unref(&mut hw_device_ctx);
-                if !drm_device_ctx.is_null() { av_buffer_unref(&mut drm_device_ctx); }
+                if !drm_device_ctx.is_null() {
+                    av_buffer_unref(&mut drm_device_ctx);
+                }
                 bail!("av_hwframe_ctx_alloc failed");
             }
             {
@@ -244,7 +282,9 @@ impl VaapiEncoder {
             if ret < 0 {
                 avcodec_free_context(&mut (codec_ctx as *mut _));
                 av_buffer_unref(&mut hw_device_ctx);
-                if !drm_device_ctx.is_null() { av_buffer_unref(&mut drm_device_ctx); }
+                if !drm_device_ctx.is_null() {
+                    av_buffer_unref(&mut drm_device_ctx);
+                }
                 bail!("av_hwframe_ctx_init (encoder) failed: {}", ret);
             }
             (*codec_ctx).hw_frames_ctx = av_buffer_ref(hw_frames_ref);
@@ -274,10 +314,14 @@ impl VaapiEncoder {
             // video by the pipeline depth (1–3 s at typical frame rates).
             av_dict_set(&mut opts, c"async_depth".as_ptr(), c"1".as_ptr(), 0);
             let ret = avcodec_open2(codec_ctx, codec, &mut opts);
-            if !opts.is_null() { av_dict_free(&mut opts); }
+            if !opts.is_null() {
+                av_dict_free(&mut opts);
+            }
             if ret < 0 {
                 av_buffer_unref(&mut hw_device_ctx);
-                if !drm_device_ctx.is_null() { av_buffer_unref(&mut drm_device_ctx); }
+                if !drm_device_ctx.is_null() {
+                    av_buffer_unref(&mut drm_device_ctx);
+                }
                 bail!("avcodec_open2 failed: {}", ret);
             }
 
@@ -297,12 +341,27 @@ impl VaapiEncoder {
                             (dfc, fg, src, sink, true)
                         }
                         Err(e) => {
-                            tracing::warn!("DMA-BUF pipeline setup failed ({}); GPU frames will error", e);
-                            (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), false)
+                            tracing::warn!(
+                                "DMA-BUF pipeline setup failed ({}); GPU frames will error",
+                                e
+                            );
+                            (
+                                std::ptr::null_mut(),
+                                std::ptr::null_mut(),
+                                std::ptr::null_mut(),
+                                std::ptr::null_mut(),
+                                false,
+                            )
                         }
                     }
                 } else {
-                    (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), false)
+                    (
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        false,
+                    )
                 };
 
             let id = NEXT_ENCODER_ID.fetch_add(1, Ordering::Relaxed);
@@ -343,14 +402,16 @@ impl VaapiEncoder {
 
     /// Push a DMA-BUF through the filter graph (hwmap → scale_vaapi) to get
     /// a VAAPI NV12 frame, then encode it.  Zero GPU→CPU copies.
-    unsafe fn encode_from_dmabuf(
-        &mut self,
-        frame: &CapturedFrame,
-    ) -> Result<Option<EncodedFrame>> {
+    unsafe fn encode_from_dmabuf(&mut self, frame: &CapturedFrame) -> Result<Option<EncodedFrame>> {
         use std::os::unix::io::AsRawFd;
 
-        let dmabuf = frame.dmabuf.as_ref().expect("called encode_from_dmabuf without dmabuf");
-        let fd = dmabuf.handles().next()
+        let dmabuf = frame
+            .dmabuf
+            .as_ref()
+            .expect("called encode_from_dmabuf without dmabuf");
+        let fd = dmabuf
+            .handles()
+            .next()
             .context("DMA-BUF has no handles")?
             .as_raw_fd();
         let stride = dmabuf.strides().next().context("DMA-BUF has no strides")? as isize;
@@ -358,9 +419,11 @@ impl VaapiEncoder {
         let size = stride as usize * self.height as usize;
 
         // Build AVDRMFrameDescriptor on the heap; owned by the AVBufferRef below.
-        let desc = av_mallocz(std::mem::size_of::<AVDRMFrameDescriptor>())
-            as *mut AVDRMFrameDescriptor;
-        if desc.is_null() { bail!("av_mallocz for AVDRMFrameDescriptor failed"); }
+        let desc =
+            av_mallocz(std::mem::size_of::<AVDRMFrameDescriptor>()) as *mut AVDRMFrameDescriptor;
+        if desc.is_null() {
+            bail!("av_mallocz for AVDRMFrameDescriptor failed");
+        }
 
         (*desc).nb_objects = 1;
         (*desc).objects[0].fd = fd;
@@ -392,7 +455,9 @@ impl VaapiEncoder {
 
         // Hand the DRM_PRIME frame to the filter graph (hwmap + scale_vaapi).
         let ret = av_buffersrc_add_frame_flags(
-            self.filter_buffersrc, f, AV_BUFFERSRC_FLAG_KEEP_REF as i32,
+            self.filter_buffersrc,
+            f,
+            AV_BUFFERSRC_FLAG_KEEP_REF as i32,
         );
         if ret < 0 {
             tracing::error!(
@@ -403,7 +468,11 @@ impl VaapiEncoder {
                 filter_src_depth = self.filter_src_depth,
                 "av_buffersrc_add_frame_flags failed",
             );
-            bail!("av_buffersrc_add_frame_flags failed: {} ({})", ret, av_err_string(ret));
+            bail!(
+                "av_buffersrc_add_frame_flags failed: {} ({})",
+                ret,
+                av_err_string(ret)
+            );
         }
         self.filter_src_depth += 1;
         if self.filter_src_depth > 5 {
@@ -418,7 +487,9 @@ impl VaapiEncoder {
         // Receive the resulting VAAPI NV12 frame.
         let mut nv12_frame = AvFramePtr::alloc()?;
         let ret = av_buffersink_get_frame(self.filter_buffersink, nv12_frame.as_mut());
-        if ret == AVERROR(EAGAIN) { return Ok(None); }
+        if ret == AVERROR(EAGAIN) {
+            return Ok(None);
+        }
         if ret < 0 {
             tracing::error!(
                 encoder_id = self.encoder_id,
@@ -429,7 +500,11 @@ impl VaapiEncoder {
                 "av_buffersink_get_frame failed — VA-API device may be lost \
                  (suspend/resume?); frame is stuck in filter graph holding a GBM buffer ref"
             );
-            bail!("av_buffersink_get_frame failed: {} ({})", ret, av_err_string(ret));
+            bail!(
+                "av_buffersink_get_frame failed: {} ({})",
+                ret,
+                av_err_string(ret)
+            );
         }
         self.filter_src_depth -= 1;
 
@@ -461,7 +536,11 @@ impl VaapiEncoder {
                 error = %av_err_string(ret),
                 "avcodec_send_frame failed",
             );
-            bail!("avcodec_send_frame failed: {} ({})", ret, av_err_string(ret));
+            bail!(
+                "avcodec_send_frame failed: {} ({})",
+                ret,
+                av_err_string(ret)
+            );
         }
         // Record capture instant so we can attach it to the output packet,
         // regardless of how many frames the encoder holds internally.
@@ -469,7 +548,9 @@ impl VaapiEncoder {
 
         let mut pkt = AvPacketPtr::alloc()?;
         let ret = avcodec_receive_packet(self.codec_ctx, pkt.as_mut());
-        if ret == AVERROR(EAGAIN) || ret == AVERROR_EOF { return Ok(None); }
+        if ret == AVERROR(EAGAIN) || ret == AVERROR_EOF {
+            return Ok(None);
+        }
         if ret < 0 {
             tracing::error!(
                 encoder_id = self.encoder_id,
@@ -478,13 +559,21 @@ impl VaapiEncoder {
                 error = %av_err_string(ret),
                 "avcodec_receive_packet failed",
             );
-            bail!("avcodec_receive_packet failed: {} ({})", ret, av_err_string(ret));
+            bail!(
+                "avcodec_receive_packet failed: {} ({})",
+                ret,
+                av_err_string(ret)
+            );
         }
 
         let p = &*pkt.as_mut();
         let data = std::slice::from_raw_parts(p.data, p.size as usize);
         let is_keyframe = (p.flags & AV_PKT_FLAG_KEY) != 0;
-        let pts_ms = if p.pts != AV_NOPTS_VALUE { p.pts as u64 } else { fallback_pts_ms };
+        let pts_ms = if p.pts != AV_NOPTS_VALUE {
+            p.pts as u64
+        } else {
+            fallback_pts_ms
+        };
         // Pop the oldest pending capture instant (FIFO; no B-frames so order is preserved).
         let frame_captured_at = self.pending_captured_at.pop_front().unwrap_or(captured_at);
         self.frame_index += 1;
@@ -518,12 +607,24 @@ impl Drop for VaapiEncoder {
             );
         }
         unsafe {
-            if !self.filter_graph.is_null() { avfilter_graph_free(&mut self.filter_graph); }
-            if !self.codec_ctx.is_null() { avcodec_free_context(&mut (self.codec_ctx as *mut _)); }
-            if !self.hw_frames_ctx.is_null() { av_buffer_unref(&mut self.hw_frames_ctx); }
-            if !self.drm_frames_ctx.is_null() { av_buffer_unref(&mut self.drm_frames_ctx); }
-            if !self.hw_device_ctx.is_null() { av_buffer_unref(&mut self.hw_device_ctx); }
-            if !self.drm_device_ctx.is_null() { av_buffer_unref(&mut self.drm_device_ctx); }
+            if !self.filter_graph.is_null() {
+                avfilter_graph_free(&mut self.filter_graph);
+            }
+            if !self.codec_ctx.is_null() {
+                avcodec_free_context(&mut (self.codec_ctx as *mut _));
+            }
+            if !self.hw_frames_ctx.is_null() {
+                av_buffer_unref(&mut self.hw_frames_ctx);
+            }
+            if !self.drm_frames_ctx.is_null() {
+                av_buffer_unref(&mut self.drm_frames_ctx);
+            }
+            if !self.hw_device_ctx.is_null() {
+                av_buffer_unref(&mut self.hw_device_ctx);
+            }
+            if !self.drm_device_ctx.is_null() {
+                av_buffer_unref(&mut self.drm_device_ctx);
+            }
         }
     }
 }
@@ -592,13 +693,15 @@ impl VideoEncoder for VaapiEncoder {
             let vaapi_codec_name = match self.codec {
                 crate::codec::VideoCodec::H264 => c"h264_vaapi",
                 crate::codec::VideoCodec::H265 => c"hevc_vaapi",
-                crate::codec::VideoCodec::Vp9  => c"vp9_vaapi",
-                crate::codec::VideoCodec::Av1  => c"av1_vaapi",
+                crate::codec::VideoCodec::Vp9 => c"vp9_vaapi",
+                crate::codec::VideoCodec::Av1 => c"av1_vaapi",
             };
             let codec = avcodec_find_encoder_by_name(vaapi_codec_name.as_ptr());
             if codec.is_null() {
-                anyhow::bail!("{} codec not found during resize",
-                    vaapi_codec_name.to_str().unwrap_or("?"));
+                anyhow::bail!(
+                    "{} codec not found during resize",
+                    vaapi_codec_name.to_str().unwrap_or("?")
+                );
             }
             let codec_ctx = avcodec_alloc_context3(codec);
             if codec_ctx.is_null() {
@@ -609,7 +712,10 @@ impl VideoEncoder for VaapiEncoder {
             (*codec_ctx).height = h;
             (*codec_ctx).pix_fmt = AVPixelFormat::AV_PIX_FMT_VAAPI;
             (*codec_ctx).time_base = AVRational { num: 1, den: 1000 };
-            (*codec_ctx).framerate = AVRational { num: self.fps as i32, den: 1 };
+            (*codec_ctx).framerate = AVRational {
+                num: self.fps as i32,
+                den: 1,
+            };
             (*codec_ctx).gop_size = self.fps as i32;
             (*codec_ctx).max_b_frames = 0;
             (*codec_ctx).bit_rate = (self.bitrate_kbps as i64) * 1000;
@@ -652,7 +758,9 @@ impl VideoEncoder for VaapiEncoder {
             av_dict_set(&mut opts, c"rc_mode".as_ptr(), c"VBR".as_ptr(), 0);
             av_dict_set(&mut opts, c"async_depth".as_ptr(), c"1".as_ptr(), 0);
             let ret = avcodec_open2(codec_ctx, codec, &mut opts);
-            if !opts.is_null() { av_dict_free(&mut opts); }
+            if !opts.is_null() {
+                av_dict_free(&mut opts);
+            }
             if ret < 0 {
                 avcodec_free_context(&mut (codec_ctx as *mut _));
                 anyhow::bail!("avcodec_open2 failed during resize: {}", ret);
@@ -663,7 +771,8 @@ impl VideoEncoder for VaapiEncoder {
 
             // --- Rebuild DMA-BUF filter pipeline ---
             if !self.drm_device_ctx.is_null() {
-                match init_dmabuf_pipeline(self.drm_device_ctx, self.hw_device_ctx, w, h, self.fps) {
+                match init_dmabuf_pipeline(self.drm_device_ctx, self.hw_device_ctx, w, h, self.fps)
+                {
                     Ok((dfc, fg, src, sink)) => {
                         self.drm_frames_ctx = dfc;
                         self.filter_graph = fg;
@@ -705,11 +814,18 @@ unsafe fn init_dmabuf_pipeline(
     w: i32,
     h: i32,
     fps: f64,
-) -> Result<(*mut AVBufferRef, *mut AVFilterGraph, *mut AVFilterContext, *mut AVFilterContext)> {
+) -> Result<(
+    *mut AVBufferRef,
+    *mut AVFilterGraph,
+    *mut AVFilterContext,
+    *mut AVFilterContext,
+)> {
     // DRM hw_frames_ctx: no pool (pool_size=0), format metadata only.
     // Incoming frames supply their own AVDRMFrameDescriptor via data[0]/buf[0].
     let drm_frames_ref = av_hwframe_ctx_alloc(drm_device_ctx);
-    if drm_frames_ref.is_null() { bail!("av_hwframe_ctx_alloc (DRM) failed"); }
+    if drm_frames_ref.is_null() {
+        bail!("av_hwframe_ctx_alloc (DRM) failed");
+    }
     {
         let fc = (*drm_frames_ref).data as *mut AVHWFramesContext;
         (*fc).format = AVPixelFormat::AV_PIX_FMT_DRM_PRIME;
@@ -759,7 +875,10 @@ unsafe fn init_dmabuf_pipeline(
     (*params).width = w;
     (*params).height = h;
     (*params).time_base = AVRational { num: 1, den: 1000 };
-    (*params).frame_rate = AVRational { num: fps as i32, den: 1 };
+    (*params).frame_rate = AVRational {
+        num: fps as i32,
+        den: 1,
+    };
     (*params).hw_frames_ctx = av_buffer_ref(drm_frames_ref);
     let ret = av_buffersrc_parameters_set(src_ctx, params);
     av_free(params as *mut c_void);
@@ -828,11 +947,23 @@ unsafe fn init_dmabuf_pipeline(
 
     // Link: src → hwmap → scale → sink
     let ret = avfilter_link(src_ctx, 0, hwmap_ctx, 0);
-    if ret < 0 { avfilter_graph_free(&mut (graph as *mut _)); av_buffer_unref(&mut (drm_frames_ref as *mut _)); bail!("avfilter_link src→hwmap failed: {}", ret); }
+    if ret < 0 {
+        avfilter_graph_free(&mut (graph as *mut _));
+        av_buffer_unref(&mut (drm_frames_ref as *mut _));
+        bail!("avfilter_link src→hwmap failed: {}", ret);
+    }
     let ret = avfilter_link(hwmap_ctx, 0, scale_ctx, 0);
-    if ret < 0 { avfilter_graph_free(&mut (graph as *mut _)); av_buffer_unref(&mut (drm_frames_ref as *mut _)); bail!("avfilter_link hwmap→scale failed: {}", ret); }
+    if ret < 0 {
+        avfilter_graph_free(&mut (graph as *mut _));
+        av_buffer_unref(&mut (drm_frames_ref as *mut _));
+        bail!("avfilter_link hwmap→scale failed: {}", ret);
+    }
     let ret = avfilter_link(scale_ctx, 0, sink_ctx, 0);
-    if ret < 0 { avfilter_graph_free(&mut (graph as *mut _)); av_buffer_unref(&mut (drm_frames_ref as *mut _)); bail!("avfilter_link scale→sink failed: {}", ret); }
+    if ret < 0 {
+        avfilter_graph_free(&mut (graph as *mut _));
+        av_buffer_unref(&mut (drm_frames_ref as *mut _));
+        bail!("avfilter_link scale→sink failed: {}", ret);
+    }
 
     let ret = avfilter_graph_config(graph, std::ptr::null_mut());
     if ret < 0 {

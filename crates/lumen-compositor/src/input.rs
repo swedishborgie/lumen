@@ -415,3 +415,92 @@ fn inject_pointer_axis(
     pointer.axis(state, frame);
     pointer.frame(state);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_key_round_trips_through_json() {
+        let ev = InputEvent::KeyboardKey {
+            scancode: 30,
+            state: 1,
+        };
+        let json = serde_json::to_string(&ev).unwrap();
+        // The wire format uses the snake_case tag "keyboard_key".
+        assert!(json.contains(r#""type":"keyboard_key""#));
+        let back: InputEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            InputEvent::KeyboardKey { scancode, state } => {
+                assert_eq!(scancode, 30);
+                assert_eq!(state, 1);
+            }
+            other => panic!("expected KeyboardKey, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pointer_motion_round_trips() {
+        let ev = InputEvent::PointerMotion { x: 100.5, y: 200.25 };
+        let json = serde_json::to_string(&ev).unwrap();
+        assert!(json.contains(r#""type":"pointer_motion""#));
+        let back: InputEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            InputEvent::PointerMotion { x, y } => {
+                assert!((x - 100.5).abs() < f64::EPSILON);
+                assert!((y - 200.25).abs() < f64::EPSILON);
+            }
+            other => panic!("expected PointerMotion, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pointer_button_round_trips() {
+        let ev = InputEvent::PointerButton {
+            btn: 0x110, // BTN_LEFT
+            state: 1,
+        };
+        let json = serde_json::to_string(&ev).unwrap();
+        let back: InputEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            InputEvent::PointerButton { btn, state } => {
+                assert_eq!(btn, 0x110);
+                assert_eq!(state, 1);
+            }
+            other => panic!("expected PointerButton, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pointer_axis_optional_fields_default() {
+        // The browser may omit source/v120 fields; serde defaults them to None.
+        let json = r#"{"type":"pointer_axis","x":0.0,"y":-120.0}"#;
+        let ev: InputEvent = serde_json::from_str(json).unwrap();
+        match ev {
+            InputEvent::PointerAxis { x, y, source, v120_x, v120_y } => {
+                assert!((y + 120.0).abs() < f64::EPSILON);
+                assert!(source.is_none());
+                assert!(v120_x.is_none());
+                assert!(v120_y.is_none());
+            }
+            other => panic!("expected PointerAxis, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn clipboard_write_round_trips() {
+        let ev = InputEvent::ClipboardWrite { text: "hello".into() };
+        let json = serde_json::to_string(&ev).unwrap();
+        let back: InputEvent = serde_json::from_str(&json).unwrap();
+        match back {
+            InputEvent::ClipboardWrite { text } => assert_eq!(text, "hello"),
+            other => panic!("expected ClipboardWrite, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unknown_type_is_rejected() {
+        let json = r#"{"type":"not_a_real_event"}"#;
+        assert!(serde_json::from_str::<InputEvent>(json).is_err());
+    }
+}

@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::wl_buffer::WlBuffer;
-use wayland_client::protocol::wl_compositor::{self, WlCompositor};
 use wayland_client::protocol::wl_callback::WlCallback;
+use wayland_client::protocol::wl_compositor::{self, WlCompositor};
 use wayland_client::protocol::wl_data_device::{self, WlDataDevice};
 use wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager;
 use wayland_client::protocol::wl_data_offer::WlDataOffer;
@@ -114,13 +114,17 @@ impl App {
             clipboard_text: "lumen-e2e-clipboard".to_string(),
             shm_pool: None,
             commit_count: 0,
-            event_log: EventLog::create(events_path)
-                .unwrap_or_else(|e| {
-                    eprintln!("warning: cannot create event log at {}: {e}", events_path.display());
-                    // Fall back to a temp path so the fixture still runs.
-                    EventLog::create(&std::env::temp_dir().join("lumen-e2e-fixture-events-fallback.jsonl"))
-                        .expect("fallback event log")
-                }),
+            event_log: EventLog::create(events_path).unwrap_or_else(|e| {
+                eprintln!(
+                    "warning: cannot create event log at {}: {e}",
+                    events_path.display()
+                );
+                // Fall back to a temp path so the fixture still runs.
+                EventLog::create(
+                    &std::env::temp_dir().join("lumen-e2e-fixture-events-fallback.jsonl"),
+                )
+                .expect("fallback event log")
+            }),
             shm_fd: None,
             frame: None,
             frame_ptr: None,
@@ -186,11 +190,12 @@ impl App {
         if ptr == libc::MAP_FAILED {
             return Err(Error::last_os_error());
         }
-        let pixels: &mut [u32] = unsafe {
-            std::slice::from_raw_parts_mut(ptr as *mut u32, size_bytes / 4)
-        };
+        let pixels: &mut [u32] =
+            unsafe { std::slice::from_raw_parts_mut(ptr as *mut u32, size_bytes / 4) };
         // Clear to black initially.
-        for px in pixels.iter_mut() { *px = 0xFF00_0000; }
+        for px in pixels.iter_mut() {
+            *px = 0xFF00_0000;
+        }
         let buffer = pool.create_buffer(
             0,
             self.width as i32,
@@ -218,12 +223,13 @@ impl App {
         let Some((buffer, _)) = self.frame.as_mut() else {
             return;
         };
-        let Some(ptr) = self.frame_ptr else { return; };
+        let Some(ptr) = self.frame_ptr else {
+            return;
+        };
         // SAFETY: ptr points to a live MAP_SHARED mapping of the memfd backing
         // this buffer, for exactly frame_len u32s.
-        let pixels: &mut [u32] = unsafe {
-            std::slice::from_raw_parts_mut(ptr as *mut u32, self.frame_len)
-        };
+        let pixels: &mut [u32] =
+            unsafe { std::slice::from_raw_parts_mut(ptr as *mut u32, self.frame_len) };
         let Some(surface) = self.surface.as_ref() else {
             return;
         };
@@ -258,7 +264,10 @@ impl App {
         surface.commit();
         self.last_commit = Instant::now();
         if self.commit_count == 0 {
-            eprintln!("[fixture] TIMER FIRST COMMIT: {}x{}", self.width, self.height);
+            eprintln!(
+                "[fixture] TIMER FIRST COMMIT: {}x{}",
+                self.width, self.height
+            );
         }
         self.commit_count += 1;
     }
@@ -284,12 +293,13 @@ impl App {
         let Some((buffer, _)) = self.frame.as_mut() else {
             return;
         };
-        let Some(ptr) = self.frame_ptr else { return; };
+        let Some(ptr) = self.frame_ptr else {
+            return;
+        };
         // SAFETY: ptr points to a live MAP_SHARED mapping of the memfd backing
         // this buffer, for exactly frame_len u32s. draw_frame writes within bounds.
-        let pixels: &mut [u32] = unsafe {
-            std::slice::from_raw_parts_mut(ptr as *mut u32, self.frame_len)
-        };
+        let pixels: &mut [u32] =
+            unsafe { std::slice::from_raw_parts_mut(ptr as *mut u32, self.frame_len) };
         let Some(surface) = self.surface.as_ref() else {
             return;
         };
@@ -301,7 +311,13 @@ impl App {
         surface.commit();
         self.last_commit = Instant::now();
         if self.commit_count == 0 {
-            eprintln!("[fixture] FIRST COMMIT: {}x{} highlighted={:?} banner={:?}", self.width, self.height, highlighted, &banner[..banner.len().min(20)]);
+            eprintln!(
+                "[fixture] FIRST COMMIT: {}x{} highlighted={:?} banner={:?}",
+                self.width,
+                self.height,
+                highlighted,
+                &banner[..banner.len().min(20)]
+            );
         }
         self.commit_count += 1;
 
@@ -380,7 +396,9 @@ impl Dispatch<WlSeat, ()> for App {
         qh: &QueueHandle<App>,
     ) {
         if let wl_seat::Event::Capabilities { capabilities } = event {
-            let WEnum::Value(caps) = capabilities else { return };
+            let WEnum::Value(caps) = capabilities else {
+                return;
+            };
             eprintln!("[fixture] SEAT CAPABILITIES: {caps:?}");
             if caps.contains(Capability::Pointer) && state.pointer.is_none() {
                 state.pointer = Some(seat.get_pointer(qh, ()));
@@ -403,19 +421,38 @@ impl Dispatch<WlPointer, ()> for App {
         _qh: &QueueHandle<App>,
     ) {
         match event {
-            wl_pointer::Event::Enter { surface_x, surface_y, .. } => {
+            wl_pointer::Event::Enter {
+                surface_x,
+                surface_y,
+                ..
+            } => {
                 eprintln!("[fixture] POINTER ENTER at ({surface_x:.0},{surface_y:.0})");
-                let cell = renderer::cell_at(fx(surface_x), fx(surface_y), state.width, state.height);
-                state.event_log.log(&EventRecord::enter(surface_x, surface_y));
+                let cell =
+                    renderer::cell_at(fx(surface_x), fx(surface_y), state.width, state.height);
+                state
+                    .event_log
+                    .log(&EventRecord::enter(surface_x, surface_y));
                 state.mark_dirty(cell, format!("enter({surface_x:.0},{surface_y:.0})"));
             }
-            wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
-                let cell = renderer::cell_at(fx(surface_x), fx(surface_y), state.width, state.height);
-                state.event_log.log(&EventRecord::motion(surface_x, surface_y));
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                let cell =
+                    renderer::cell_at(fx(surface_x), fx(surface_y), state.width, state.height);
+                state
+                    .event_log
+                    .log(&EventRecord::motion(surface_x, surface_y));
                 state.mark_dirty(cell, format!("motion({surface_x:.0},{surface_y:.0})"));
             }
-            wl_pointer::Event::Button { button, state: btn_state, .. } => {
-                let cell = renderer::cell_at(state.width / 2, state.height / 2, state.width, state.height);
+            wl_pointer::Event::Button {
+                button,
+                state: btn_state,
+                ..
+            } => {
+                let cell =
+                    renderer::cell_at(state.width / 2, state.height / 2, state.width, state.height);
                 let pressed = matches!(btn_state, WEnum::Value(wl_pointer::ButtonState::Pressed));
                 state.event_log.log(&EventRecord::button(button, pressed));
                 let action = if pressed { "press" } else { "release" };
@@ -441,7 +478,13 @@ impl Dispatch<WlKeyboard, ()> for App {
         _qh: &QueueHandle<App>,
     ) {
         // Log ALL keyboard events including raw discriminant.
-        if let wl_keyboard::Event::Key { key, state: key_state, serial, .. } = event {
+        if let wl_keyboard::Event::Key {
+            key,
+            state: key_state,
+            serial,
+            ..
+        } = event
+        {
             let pressed = matches!(key_state, WEnum::Value(wl_keyboard::KeyState::Pressed));
             state.event_log.log(&EventRecord::key(key, pressed));
             let action = if pressed { "down" } else { "up" };
@@ -532,15 +575,39 @@ impl Dispatch<WlDataOffer, ()> for App {
 }
 
 impl Dispatch<WlShm, ()> for App {
-    fn event(_state: &mut Self, _shm: &WlShm, _event: wl_shm::Event, _data: &(), _conn: &Connection, _qh: &QueueHandle<App>) {}
+    fn event(
+        _state: &mut Self,
+        _shm: &WlShm,
+        _event: wl_shm::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<App>,
+    ) {
+    }
 }
 
 impl Dispatch<WlCompositor, ()> for App {
-    fn event(_state: &mut Self, _c: &WlCompositor, _event: wl_compositor::Event, _data: &(), _conn: &Connection, _qh: &QueueHandle<App>) {}
+    fn event(
+        _state: &mut Self,
+        _c: &WlCompositor,
+        _event: wl_compositor::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<App>,
+    ) {
+    }
 }
 
 impl Dispatch<WlOutput, ()> for App {
-    fn event(_state: &mut Self, _o: &WlOutput, _event: wayland_client::protocol::wl_output::Event, _data: &(), _conn: &Connection, _qh: &QueueHandle<App>) {}
+    fn event(
+        _state: &mut Self,
+        _o: &WlOutput,
+        _event: wayland_client::protocol::wl_output::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<App>,
+    ) {
+    }
 }
 
 impl Dispatch<WlSurface, ()> for App {
@@ -558,15 +625,39 @@ impl Dispatch<WlSurface, ()> for App {
 }
 
 impl Dispatch<WlCallback, ()> for App {
-    fn event(_state: &mut Self, _cb: &WlCallback, _event: wayland_client::protocol::wl_callback::Event, _data: &(), _conn: &Connection, _qh: &QueueHandle<App>) {}
+    fn event(
+        _state: &mut Self,
+        _cb: &WlCallback,
+        _event: wayland_client::protocol::wl_callback::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<App>,
+    ) {
+    }
 }
 
 impl Dispatch<WlBuffer, ()> for App {
-    fn event(_state: &mut Self, _b: &WlBuffer, _event: wayland_client::protocol::wl_buffer::Event, _data: &(), _conn: &Connection, _qh: &QueueHandle<App>) {}
+    fn event(
+        _state: &mut Self,
+        _b: &WlBuffer,
+        _event: wayland_client::protocol::wl_buffer::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<App>,
+    ) {
+    }
 }
 
 impl Dispatch<wayland_client::protocol::wl_shm_pool::WlShmPool, ()> for App {
-    fn event(_state: &mut Self, _p: &wayland_client::protocol::wl_shm_pool::WlShmPool, _event: wayland_client::protocol::wl_shm_pool::Event, _data: &(), _conn: &Connection, _qh: &QueueHandle<App>) {}
+    fn event(
+        _state: &mut Self,
+        _p: &wayland_client::protocol::wl_shm_pool::WlShmPool,
+        _event: wayland_client::protocol::wl_shm_pool::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<App>,
+    ) {
+    }
 }
 
 /// Create an anonymous shared-memory file descriptor of `size` bytes.
@@ -589,9 +680,15 @@ fn memfd(size: usize) -> IoResult<OwnedFd> {
 }
 
 /// Run the fixture until the connection drops or the safety timeout elapses.
-pub fn run(width: u32, height: u32, events_path: &std::path::Path, timer_mode: bool) -> IoResult<()> {
+pub fn run(
+    width: u32,
+    height: u32,
+    events_path: &std::path::Path,
+    timer_mode: bool,
+) -> IoResult<()> {
     let conn = Connection::connect_to_env().map_err(|e| Error::other(e.to_string()))?;
-    let (globals, mut queue) = registry_queue_init::<App>(&conn).map_err(|e| Error::other(e.to_string()))?;
+    let (globals, mut queue) =
+        registry_queue_init::<App>(&conn).map_err(|e| Error::other(e.to_string()))?;
     let qh = queue.handle();
 
     let mut app = App::new(width, height, events_path);
@@ -601,10 +698,20 @@ pub fn run(width: u32, height: u32, events_path: &std::path::Path, timer_mode: b
     }
 
     // Bind required globals.
-    let compositor: WlCompositor = globals.bind(&qh, 4..=6, ()).map_err(|e| Error::other(e.to_string()))?;
-    let shm: WlShm = globals.bind(&qh, 1..=1, ()).map_err(|e| Error::other(e.to_string()))?;
-    let seat: WlSeat = globals.bind(&qh, 5..=9, ()).map_err(|e| Error::other(e.to_string()))?;
-    app.wm_base = Some(globals.bind(&qh, 2..=5, ()).map_err(|e| Error::other(e.to_string()))?);
+    let compositor: WlCompositor = globals
+        .bind(&qh, 4..=6, ())
+        .map_err(|e| Error::other(e.to_string()))?;
+    let shm: WlShm = globals
+        .bind(&qh, 1..=1, ())
+        .map_err(|e| Error::other(e.to_string()))?;
+    let seat: WlSeat = globals
+        .bind(&qh, 5..=9, ())
+        .map_err(|e| Error::other(e.to_string()))?;
+    app.wm_base = Some(
+        globals
+            .bind(&qh, 2..=5, ())
+            .map_err(|e| Error::other(e.to_string()))?,
+    );
 
     // Bind the data-device manager and create a data device for clipboard.
     // Stash the queue handle so dispatch callbacks can create data sources.
@@ -625,7 +732,8 @@ pub fn run(width: u32, height: u32, events_path: &std::path::Path, timer_mode: b
     let fd = memfd(size)?;
     app.shm_fd = Some(fd.try_clone()?);
     let fd_borrow: BorrowedFd<'_> = app.shm_fd.as_ref().unwrap().as_fd();
-    app.shm_pool = Some(shm.create_pool(fd_borrow, i32::try_from(size).unwrap_or(i32::MAX), &qh, ()));
+    app.shm_pool =
+        Some(shm.create_pool(fd_borrow, i32::try_from(size).unwrap_or(i32::MAX), &qh, ()));
 
     // Create surface and xdg shell.
     let surface = compositor.create_surface(&qh, ());
@@ -641,12 +749,16 @@ pub fn run(width: u32, height: u32, events_path: &std::path::Path, timer_mode: b
 
     // Initial commit + roundtrip to get configure.
     surface.commit();
-    queue.roundtrip(&mut app).map_err(|e| Error::other(e.to_string()))?;
+    queue
+        .roundtrip(&mut app)
+        .map_err(|e| Error::other(e.to_string()))?;
 
     // Wait for configure (with timeout).
     let configure_deadline = Instant::now() + Duration::from_secs(5);
     while !app.configured && Instant::now() < configure_deadline {
-        queue.blocking_dispatch(&mut app).map_err(|e| Error::other(e.to_string()))?;
+        queue
+            .blocking_dispatch(&mut app)
+            .map_err(|e| Error::other(e.to_string()))?;
         if app.frame.is_none() && app.shm_pool.is_some() {
             let _ = app.ensure_frame(&qh);
         }
@@ -690,7 +802,11 @@ pub fn run(width: u32, height: u32, events_path: &std::path::Path, timer_mode: b
             // Poll the Wayland fd with a short timeout; dispatch any events.
             let fd = queue.as_fd();
             use std::os::fd::AsRawFd;
-            let mut pfd = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            let mut pfd = libc::pollfd {
+                fd: fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
             // SAFETY: pfd is a valid stack-allocated pollfd; timeout is 5ms.
             let ret = unsafe { libc::poll(&mut pfd, 1, 5) };
             if ret < 0 {

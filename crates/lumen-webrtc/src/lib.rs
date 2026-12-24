@@ -5,9 +5,9 @@
 //! Decodes inbound WebRTC data-channel messages into `InputEvent`s
 //! for forwarding back to the compositor.
 
-pub mod session;
 pub mod manager;
 pub mod packetize;
+pub mod session;
 pub mod types;
 
 pub use manager::SessionManager;

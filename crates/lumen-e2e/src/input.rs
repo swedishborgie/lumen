@@ -141,7 +141,11 @@ mod tests {
 
     #[test]
     fn keyboard_json_matches_server_schema() {
-        let v = Event::Keyboard(KeyboardKey { scancode: 30, state: 1 }).to_json();
+        let v = Event::Keyboard(KeyboardKey {
+            scancode: 30,
+            state: 1,
+        })
+        .to_json();
         assert_eq!(v["type"], "keyboard_key");
         assert_eq!(v["scancode"], 30);
         assert_eq!(v["state"], 1);

@@ -8,7 +8,7 @@ pub fn split_annex_b(_data: &[u8]) -> Vec<&[u8]> {
 
 /// Return true if any NAL unit in the slice is an IDR (type 5).
 pub fn contains_idr(nal_units: &[&[u8]]) -> bool {
-    nal_units.iter().any(|nal| {
-        nal.first().map(|&b| (b & 0x1F) == 5).unwrap_or(false)
-    })
+    nal_units
+        .iter()
+        .any(|nal| nal.first().map(|&b| (b & 0x1F) == 5).unwrap_or(false))
 }

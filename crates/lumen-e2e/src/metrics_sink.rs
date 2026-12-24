@@ -12,7 +12,6 @@ use std::sync::Mutex;
 /// `convert`). Useful for debugging e2e runs visually.
 const SCREENSHOT_DIR_ENV: &str = "LUMEN_E2E_SCREENSHOTS";
 
-
 /// H.264 Annex-B start code (4-byte).
 const START_CODE: [u8; 4] = [0x00, 0x00, 0x00, 0x01];
 
@@ -84,22 +83,32 @@ impl MetricsSink {
         let mut child = std::process::Command::new("ffmpeg")
             .args([
                 "-hide_banner",
-                "-loglevel", "error",
+                "-loglevel",
+                "error",
                 // Low-latency decoding. Without these, ffmpeg buffers hundreds of
                 // ms of input before emitting frames (measured: ~500-950 ms of
                 // added staleness in e2e latency runs). `-probesize`/`-analyzeduration`
                 // shrink the initial probe window, `low_delay` disables decoder
                 // frame reordering, and `-fps_mode passthrough` avoids duplicate/drop
                 // filtering that would add latency.
-                "-probesize", "32",
-                "-analyzeduration", "0",
-                "-flags", "low_delay",
-                "-thread_queue_size", "8",
-                "-f", "h264",
-                "-i", "pipe:0",
-                "-fps_mode", "passthrough",
-                "-f", "rawvideo",
-                "-pix_fmt", "yuv420p",
+                "-probesize",
+                "32",
+                "-analyzeduration",
+                "0",
+                "-flags",
+                "low_delay",
+                "-thread_queue_size",
+                "8",
+                "-f",
+                "h264",
+                "-i",
+                "pipe:0",
+                "-fps_mode",
+                "passthrough",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "yuv420p",
                 "pipe:1",
             ])
             .stdin(Stdio::piped())
@@ -107,7 +116,10 @@ impl MetricsSink {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| anyhow::anyhow!("failed to spawn ffmpeg decoder: {e}"))?;
-        let stdin = child.stdin.take().ok_or_else(|| anyhow::anyhow!("ffmpeg stdin missing"))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("ffmpeg stdin missing"))?;
         let stdout = child.stdout.take();
 
         // Reader thread: accumulates rawvideo output into full frames and
@@ -155,7 +167,11 @@ impl MetricsSink {
             frames_received: AtomicU64::new(0),
             keyframes_received: AtomicU64::new(0),
             bytes_received: AtomicU64::new(0),
-            decoder: Some(Mutex::new(Decoder { child, stdin: Some(stdin), rx })),
+            decoder: Some(Mutex::new(Decoder {
+                child,
+                stdin: Some(stdin),
+                rx,
+            })),
             width,
             height,
         })
@@ -172,7 +188,8 @@ impl MetricsSink {
 
     /// Feed one depacketized H.264 frame (Annex-B) from RTP.
     pub fn push_video_frame(&mut self, frame: &[u8]) {
-        self.bytes_received.fetch_add(frame.len() as u64, Ordering::Relaxed);
+        self.bytes_received
+            .fetch_add(frame.len() as u64, Ordering::Relaxed);
         self.frames_received.fetch_add(1, Ordering::Relaxed);
 
         let is_keyframe = contains_keyframe_nal(frame);
@@ -209,7 +226,8 @@ impl MetricsSink {
         self.audio.packets += 1;
         self.audio.payload_bytes += payload.len() as u64;
         self.audio.max_packet = self.audio.max_packet.max(payload.len());
-        self.bytes_received.fetch_add(payload.len() as u64, Ordering::Relaxed);
+        self.bytes_received
+            .fetch_add(payload.len() as u64, Ordering::Relaxed);
     }
 
     fn flush_access_unit(&mut self) {
@@ -313,13 +331,20 @@ fn write_screenshot(dir: &std::path::Path, seq: u64, frame: &[u8], width: u32, h
     let out = std::process::Command::new("ffmpeg")
         .args([
             "-hide_banner",
-            "-loglevel", "error",
-            "-f", "rawvideo",
-            "-pix_fmt", "yuv420p",
-            "-s", &format!("{width}x{height}"),
-            "-i", "pipe:0",
-            "-frames:v", "1",
-            "-update", "1",
+            "-loglevel",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "yuv420p",
+            "-s",
+            &format!("{width}x{height}"),
+            "-i",
+            "pipe:0",
+            "-frames:v",
+            "1",
+            "-update",
+            "1",
             path.to_string_lossy().as_ref(),
         ])
         .stdin(Stdio::piped())

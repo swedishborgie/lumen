@@ -1,5 +1,8 @@
 //! Smithay handler/delegate implementations for AppState.
 
+use smithay::backend::allocator::dmabuf::Dmabuf;
+use smithay::backend::renderer::{ExportMem, ImportDma};
+use smithay::input::pointer::PointerHandle;
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
     desktop::Window,
@@ -16,8 +19,11 @@ use smithay::{
         buffer::BufferHandler,
         compositor::{CompositorClientState, CompositorHandler, CompositorState},
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        foreign_toplevel_list::{ForeignToplevelListHandler, ForeignToplevelListState},
         fractional_scale::{with_fractional_scale, FractionalScaleHandler},
         output::OutputHandler,
+        pointer_constraints::{with_pointer_constraint, PointerConstraintsHandler},
+        pointer_warp::PointerWarpHandler,
         seat::WaylandFocus,
         selection::{
             data_device::{DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler},
@@ -31,22 +37,16 @@ use smithay::{
                 WlrLayerShellState,
             },
             xdg::{
-                decoration::XdgDecorationHandler,
-                PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+                decoration::XdgDecorationHandler, PopupSurface, PositionerState, ToplevelSurface,
+                XdgShellHandler, XdgShellState,
             },
         },
         shm::{ShmHandler, ShmState},
-        foreign_toplevel_list::{ForeignToplevelListHandler, ForeignToplevelListState},
         xdg_activation::{
             XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
         },
-        pointer_constraints::{PointerConstraintsHandler, with_pointer_constraint},
-        pointer_warp::PointerWarpHandler,
     },
 };
-use smithay::input::pointer::PointerHandle;
-use smithay::backend::allocator::dmabuf::Dmabuf;
-use smithay::backend::renderer::{ImportDma, ExportMem};
 
 use crate::state::{AppState, ClientState};
 
@@ -59,7 +59,10 @@ impl CompositorHandler for AppState {
         &mut self.compositor_state
     }
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
-        &client.get_data::<ClientState>().unwrap().compositor_client_state
+        &client
+            .get_data::<ClientState>()
+            .unwrap()
+            .compositor_client_state
     }
     fn new_surface(&mut self, surface: &WlSurface) {
         // Track this client as a compositor client (nested compositor like kwin).
@@ -93,7 +96,9 @@ impl CompositorHandler for AppState {
         // Call on_commit() for any already-mapped window whose surface was committed.
         // This updates the window's cached geometry/state so render_elements_for_output
         // can produce elements for it. Must happen before the pending_windows check.
-        if let Some(window) = self.space.elements()
+        if let Some(window) = self
+            .space
+            .elements()
             .find(|w| w.wl_surface().as_deref() == Some(surface))
             .cloned()
         {
@@ -101,9 +106,12 @@ impl CompositorHandler for AppState {
         }
 
         // Map newly-configured windows into the space on their first commit.
-        if let Some(window) = self.pending_windows.iter().find(|w| {
-            w.wl_surface().map(|s| &*s == surface).unwrap_or(false)
-        }).cloned() {
+        if let Some(window) = self
+            .pending_windows
+            .iter()
+            .find(|w| w.wl_surface().map(|s| &*s == surface).unwrap_or(false))
+            .cloned()
+        {
             tracing::info!("Mapping window at (0,0)");
             self.space.map_element(window.clone(), (0, 0), true);
             self.pending_windows.retain(|w| w != &window);
@@ -120,7 +128,9 @@ impl BufferHandler for AppState {
     fn buffer_destroyed(&mut self, _buffer: &WlBuffer) {}
 }
 impl ShmHandler for AppState {
-    fn shm_state(&self) -> &ShmState { &self.shm_state }
+    fn shm_state(&self) -> &ShmState {
+        &self.shm_state
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -128,9 +138,18 @@ impl ShmHandler for AppState {
 // ---------------------------------------------------------------------------
 
 impl DmabufHandler for AppState {
-    fn dmabuf_state(&mut self) -> &mut DmabufState { &mut self.dmabuf_state }
-    fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
-        if self.gles_renderer.as_mut()
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf_state
+    }
+    fn dmabuf_imported(
+        &mut self,
+        _global: &DmabufGlobal,
+        dmabuf: Dmabuf,
+        notifier: ImportNotifier,
+    ) {
+        if self
+            .gles_renderer
+            .as_mut()
             .map(|r| r.import_dmabuf(&dmabuf, None).is_ok())
             .unwrap_or(false)
         {
@@ -149,13 +168,15 @@ impl SeatHandler for AppState {
     type KeyboardFocus = WlSurface;
     type PointerFocus = WlSurface;
     type TouchFocus = WlSurface;
-    fn seat_state(&mut self) -> &mut SeatState<AppState> { &mut self.seat_state }
+    fn seat_state(&mut self) -> &mut SeatState<AppState> {
+        &mut self.seat_state
+    }
     fn focus_changed(&mut self, _seat: &Seat<Self>, _focused: Option<&WlSurface>) {}
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        use crate::types::CursorEvent;
+        use bytes::Bytes;
         use smithay::input::pointer::CursorImageSurfaceData;
         use smithay::wayland::compositor::with_states;
-        use bytes::Bytes;
-        use crate::types::CursorEvent;
 
         let event = match &image {
             // Named cursor: convert to the corresponding CSS cursor name.
@@ -171,7 +192,8 @@ impl SeatHandler for AppState {
             CursorImageStatus::Surface(surface) => {
                 // Read hotspot from CursorImageSurfaceData (type alias = Mutex<CursorImageAttributes>).
                 let (hotspot_x, hotspot_y) = with_states(surface, |states| {
-                    states.data_map
+                    states
+                        .data_map
                         .get::<CursorImageSurfaceData>()
                         .and_then(|m| m.lock().ok())
                         .map(|attrs| (attrs.hotspot.x, attrs.hotspot.y))
@@ -180,8 +202,9 @@ impl SeatHandler for AppState {
 
                 // Try CPU paths first (SHM + linear DMA-BUF); fall back to GPU
                 // readback for tiled DMA-BUF buffers (e.g. Intel X-tiled on kwin).
-                let pixel_result = read_cursor_surface_pixels(surface)
-                    .or_else(|| read_cursor_surface_pixels_gpu(surface, self.gles_renderer.as_mut()?));
+                let pixel_result = read_cursor_surface_pixels(surface).or_else(|| {
+                    read_cursor_surface_pixels_gpu(surface, self.gles_renderer.as_mut()?)
+                });
 
                 match pixel_result {
                     Some((width, height, rgba)) => {
@@ -195,7 +218,9 @@ impl SeatHandler for AppState {
                         }
                     }
                     None => {
-                        tracing::debug!("cursor_image: all read paths failed, falling back to Default");
+                        tracing::debug!(
+                            "cursor_image: all read paths failed, falling back to Default"
+                        );
                         CursorEvent::Default
                     }
                 }
@@ -212,7 +237,9 @@ impl SeatHandler for AppState {
 // ---------------------------------------------------------------------------
 
 impl XdgShellHandler for AppState {
-    fn xdg_shell_state(&mut self) -> &mut XdgShellState { &mut self.shell_state }
+    fn xdg_shell_state(&mut self) -> &mut XdgShellState {
+        &mut self.shell_state
+    }
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         tracing::info!("New XDG toplevel window");
         // XDG shell requires an initial configure before the client will
@@ -225,12 +252,27 @@ impl XdgShellHandler for AppState {
             state.states.set(xdg_toplevel::State::Activated);
         });
         surface.send_configure();
-        self.pending_windows.push(Window::new_wayland_window(surface));
+        self.pending_windows
+            .push(Window::new_wayland_window(surface));
     }
     fn new_popup(&mut self, _surface: PopupSurface, _positioner: PositionerState) {}
-    fn grab(&mut self, _surface: PopupSurface, _seat: smithay::reexports::wayland_server::protocol::wl_seat::WlSeat, _serial: Serial) {}
-    fn reposition_request(&mut self, surface: PopupSurface, positioner: PositionerState, token: u32) {
-        surface.with_pending_state(|s| { s.geometry = positioner.get_geometry(); s.positioner = positioner; });
+    fn grab(
+        &mut self,
+        _surface: PopupSurface,
+        _seat: smithay::reexports::wayland_server::protocol::wl_seat::WlSeat,
+        _serial: Serial,
+    ) {
+    }
+    fn reposition_request(
+        &mut self,
+        surface: PopupSurface,
+        positioner: PositionerState,
+        token: u32,
+    ) {
+        surface.with_pending_state(|s| {
+            s.geometry = positioner.get_geometry();
+            s.positioner = positioner;
+        });
         surface.send_repositioned(token);
     }
 }
@@ -240,8 +282,17 @@ impl XdgShellHandler for AppState {
 // ---------------------------------------------------------------------------
 
 impl WlrLayerShellHandler for AppState {
-    fn shell_state(&mut self) -> &mut WlrLayerShellState { &mut self.layer_shell_state }
-    fn new_layer_surface(&mut self, _surface: WlrLayerSurface, _output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>, _layer: WlrLayer, _namespace: String) {}
+    fn shell_state(&mut self) -> &mut WlrLayerShellState {
+        &mut self.layer_shell_state
+    }
+    fn new_layer_surface(
+        &mut self,
+        _surface: WlrLayerSurface,
+        _output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>,
+        _layer: WlrLayer,
+        _namespace: String,
+    ) {
+    }
     fn layer_destroyed(&mut self, _surface: WlrLayerSurface) {}
 }
 
@@ -260,8 +311,8 @@ impl SelectionHandler for AppState {
         source: Option<smithay::wayland::selection::SelectionSource>,
         _seat: smithay::input::Seat<Self>,
     ) {
-        use smithay::wayland::selection::SelectionTarget;
         use crate::types::ClipboardEvent;
+        use smithay::wayland::selection::SelectionTarget;
 
         if ty != SelectionTarget::Clipboard {
             tracing::trace!("new_selection: ignoring non-clipboard target {:?}", ty);
@@ -324,11 +375,18 @@ impl SelectionHandler for AppState {
         {
             text.as_bytes().to_vec()
         } else {
-            tracing::debug!("send_selection: unsupported mime_type={:?}, ignoring", mime_type);
+            tracing::debug!(
+                "send_selection: unsupported mime_type={:?}, ignoring",
+                mime_type
+            );
             return;
         };
 
-        tracing::debug!("send_selection: serving {} bytes for mime_type={:?}", data.len(), mime_type);
+        tracing::debug!(
+            "send_selection: serving {} bytes for mime_type={:?}",
+            data.len(),
+            mime_type
+        );
 
         // Write in a background thread so we don't block the compositor event loop.
         std::thread::spawn(move || {
@@ -339,16 +397,22 @@ impl SelectionHandler for AppState {
 }
 
 impl DataDeviceHandler for AppState {
-    fn data_device_state(&mut self) -> &mut DataDeviceState { &mut self.data_device_state }
+    fn data_device_state(&mut self) -> &mut DataDeviceState {
+        &mut self.data_device_state
+    }
 }
 impl WaylandDndGrabHandler for AppState {}
 
 impl PrimarySelectionHandler for AppState {
-    fn primary_selection_state(&mut self) -> &mut PrimarySelectionState { &mut self.primary_selection_state }
+    fn primary_selection_state(&mut self) -> &mut PrimarySelectionState {
+        &mut self.primary_selection_state
+    }
 }
 
 impl DataControlHandler for AppState {
-    fn data_control_state(&mut self) -> &mut DataControlState { &mut self.data_control_state }
+    fn data_control_state(&mut self) -> &mut DataControlState {
+        &mut self.data_control_state
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -368,22 +432,41 @@ impl FractionalScaleHandler for AppState {
 // ---------------------------------------------------------------------------
 
 impl ForeignToplevelListHandler for AppState {
-    fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState { &mut self.foreign_toplevel_list }
+    fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
+        &mut self.foreign_toplevel_list
+    }
 }
 
 impl XdgDecorationHandler for AppState {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
         use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
-        toplevel.with_pending_state(|s| { s.decoration_mode = Some(Mode::ServerSide); });
+        toplevel.with_pending_state(|s| {
+            s.decoration_mode = Some(Mode::ServerSide);
+        });
     }
-    fn request_mode(&mut self, _t: ToplevelSurface, _m: smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode) {}
+    fn request_mode(
+        &mut self,
+        _t: ToplevelSurface,
+        _m: smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode,
+    ) {
+    }
     fn unset_mode(&mut self, _t: ToplevelSurface) {}
 }
 
 impl XdgActivationHandler for AppState {
-    fn activation_state(&mut self) -> &mut XdgActivationState { &mut self.xdg_activation_state }
-    fn token_created(&mut self, _token: XdgActivationToken, _data: XdgActivationTokenData) -> bool { true }
-    fn request_activation(&mut self, _token: XdgActivationToken, _data: XdgActivationTokenData, _surface: WlSurface) {}
+    fn activation_state(&mut self) -> &mut XdgActivationState {
+        &mut self.xdg_activation_state
+    }
+    fn token_created(&mut self, _token: XdgActivationToken, _data: XdgActivationTokenData) -> bool {
+        true
+    }
+    fn request_activation(
+        &mut self,
+        _token: XdgActivationToken,
+        _data: XdgActivationTokenData,
+        _surface: WlSurface,
+    ) {
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -402,7 +485,13 @@ impl PointerConstraintsHandler for AppState {
             }
         });
     }
-    fn cursor_position_hint(&mut self, _surface: &WlSurface, _pointer: &PointerHandle<Self>, _location: Point<f64, Logical>) {}
+    fn cursor_position_hint(
+        &mut self,
+        _surface: &WlSurface,
+        _pointer: &PointerHandle<Self>,
+        _location: Point<f64, Logical>,
+    ) {
+    }
 }
 
 impl PointerWarpHandler for AppState {}
@@ -435,40 +524,40 @@ smithay::delegate_dispatch2!(AppState);
 /// Map a Smithay [`CursorIcon`] to the equivalent CSS `cursor` property value.
 fn cursor_icon_to_css(icon: &CursorIcon) -> &'static str {
     match icon {
-        CursorIcon::Default      => "default",
-        CursorIcon::ContextMenu  => "context-menu",
-        CursorIcon::Help         => "help",
-        CursorIcon::Pointer      => "pointer",
-        CursorIcon::Progress     => "progress",
-        CursorIcon::Wait         => "wait",
-        CursorIcon::Cell         => "cell",
-        CursorIcon::Crosshair    => "crosshair",
-        CursorIcon::Text         => "text",
+        CursorIcon::Default => "default",
+        CursorIcon::ContextMenu => "context-menu",
+        CursorIcon::Help => "help",
+        CursorIcon::Pointer => "pointer",
+        CursorIcon::Progress => "progress",
+        CursorIcon::Wait => "wait",
+        CursorIcon::Cell => "cell",
+        CursorIcon::Crosshair => "crosshair",
+        CursorIcon::Text => "text",
         CursorIcon::VerticalText => "vertical-text",
-        CursorIcon::Alias        => "alias",
-        CursorIcon::Copy         => "copy",
-        CursorIcon::Move         => "move",
-        CursorIcon::NoDrop       => "no-drop",
-        CursorIcon::NotAllowed   => "not-allowed",
-        CursorIcon::Grab         => "grab",
-        CursorIcon::Grabbing     => "grabbing",
-        CursorIcon::EResize      => "e-resize",
-        CursorIcon::NResize      => "n-resize",
-        CursorIcon::NeResize     => "ne-resize",
-        CursorIcon::NwResize     => "nw-resize",
-        CursorIcon::SResize      => "s-resize",
-        CursorIcon::SeResize     => "se-resize",
-        CursorIcon::SwResize     => "sw-resize",
-        CursorIcon::WResize      => "w-resize",
-        CursorIcon::EwResize     => "ew-resize",
-        CursorIcon::NsResize     => "ns-resize",
-        CursorIcon::NeswResize   => "nesw-resize",
-        CursorIcon::NwseResize   => "nwse-resize",
-        CursorIcon::ColResize    => "col-resize",
-        CursorIcon::RowResize    => "row-resize",
-        CursorIcon::AllScroll    => "all-scroll",
-        CursorIcon::ZoomIn       => "zoom-in",
-        CursorIcon::ZoomOut      => "zoom-out",
+        CursorIcon::Alias => "alias",
+        CursorIcon::Copy => "copy",
+        CursorIcon::Move => "move",
+        CursorIcon::NoDrop => "no-drop",
+        CursorIcon::NotAllowed => "not-allowed",
+        CursorIcon::Grab => "grab",
+        CursorIcon::Grabbing => "grabbing",
+        CursorIcon::EResize => "e-resize",
+        CursorIcon::NResize => "n-resize",
+        CursorIcon::NeResize => "ne-resize",
+        CursorIcon::NwResize => "nw-resize",
+        CursorIcon::SResize => "s-resize",
+        CursorIcon::SeResize => "se-resize",
+        CursorIcon::SwResize => "sw-resize",
+        CursorIcon::WResize => "w-resize",
+        CursorIcon::EwResize => "ew-resize",
+        CursorIcon::NsResize => "ns-resize",
+        CursorIcon::NeswResize => "nesw-resize",
+        CursorIcon::NwseResize => "nwse-resize",
+        CursorIcon::ColResize => "col-resize",
+        CursorIcon::RowResize => "row-resize",
+        CursorIcon::AllScroll => "all-scroll",
+        CursorIcon::ZoomIn => "zoom-in",
+        CursorIcon::ZoomOut => "zoom-out",
         // DndAsk and AllResize have no direct CSS equivalent.
         _ => "default",
     }
@@ -478,7 +567,9 @@ fn cursor_icon_to_css(icon: &CursorIcon) -> &'static str {
 ///
 /// Tries SHM first, then falls back to DMA-BUF mmap for GPU-allocated cursor buffers.
 /// Returns `None` if the buffer cannot be read (e.g. tiled DMA-BUF, unsupported format).
-fn read_cursor_surface_pixels(surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface) -> Option<(u32, u32, Vec<u8>)> {
+fn read_cursor_surface_pixels(
+    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+) -> Option<(u32, u32, Vec<u8>)> {
     use smithay::backend::allocator::dmabuf::{DmabufMappingMode, DmabufSyncFlags};
     use smithay::backend::allocator::{Buffer as AllocBuffer, Fourcc};
     use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
@@ -487,17 +578,28 @@ fn read_cursor_surface_pixels(surface: &smithay::reexports::wayland_server::prot
     use smithay::wayland::shm::with_buffer_contents;
 
     with_states(surface, |states| {
-        let state = states.data_map.get::<RendererSurfaceStateUserData>()
-            .or_else(|| { tracing::debug!("cursor read: no RendererSurfaceStateUserData"); None })?;
-        let locked = state.lock().ok()
-            .or_else(|| { tracing::debug!("cursor read: lock failed"); None })?;
-        let buf = locked.buffer().cloned()
-            .or_else(|| { tracing::debug!("cursor read: buffer() is None (surface not yet committed with a buffer)"); None })?;
+        let state = states
+            .data_map
+            .get::<RendererSurfaceStateUserData>()
+            .or_else(|| {
+                tracing::debug!("cursor read: no RendererSurfaceStateUserData");
+                None
+            })?;
+        let locked = state.lock().ok().or_else(|| {
+            tracing::debug!("cursor read: lock failed");
+            None
+        })?;
+        let buf = locked.buffer().cloned().or_else(|| {
+            tracing::debug!(
+                "cursor read: buffer() is None (surface not yet committed with a buffer)"
+            );
+            None
+        })?;
         drop(locked);
 
         // ── Path 1: SHM buffer ───────────────────────────────────────────────
         let shm_result = with_buffer_contents(&*buf, |ptr, _len, spec| {
-            let width  = spec.width as u32;
+            let width = spec.width as u32;
             let height = spec.height as u32;
             let stride = spec.stride as usize;
             let mut rgba = Vec::with_capacity((width * height * 4) as usize);
@@ -508,7 +610,7 @@ fn read_cursor_surface_pixels(surface: &smithay::reexports::wayland_server::prot
                     unsafe {
                         rgba.push(*px.add(2)); // R
                         rgba.push(*px.add(1)); // G
-                        rgba.push(*px       ); // B
+                        rgba.push(*px); // B
                         rgba.push(*px.add(3)); // A
                     }
                 }
@@ -537,17 +639,24 @@ fn read_cursor_surface_pixels(surface: &smithay::reexports::wayland_server::prot
             return None;
         }
 
-        let width  = dmabuf.size().w as u32;
+        let width = dmabuf.size().w as u32;
         let height = dmabuf.size().h as u32;
         let stride = dmabuf.strides().next().unwrap_or(width * 4) as usize;
         let fourcc = dmabuf.format().code;
 
-        tracing::debug!("cursor read: DMA-BUF path {width}x{height} stride={stride} fourcc={fourcc:?}");
+        tracing::debug!(
+            "cursor read: DMA-BUF path {width}x{height} stride={stride} fourcc={fourcc:?}"
+        );
 
         // Sync CPU-side before reading.
         let _ = dmabuf.sync_plane(0, DmabufSyncFlags::READ | DmabufSyncFlags::START);
-        let mapping = dmabuf.map_plane(0, DmabufMappingMode::READ).ok()
-            .or_else(|| { tracing::debug!("cursor read: DMA-BUF mmap failed"); None })?;
+        let mapping = dmabuf
+            .map_plane(0, DmabufMappingMode::READ)
+            .ok()
+            .or_else(|| {
+                tracing::debug!("cursor read: DMA-BUF mmap failed");
+                None
+            })?;
 
         let ptr = mapping.ptr() as *const u8;
         let mut rgba = Vec::with_capacity((width * height * 4) as usize);
@@ -555,22 +664,24 @@ fn read_cursor_surface_pixels(surface: &smithay::reexports::wayland_server::prot
             for row in 0..height as usize {
                 for col in 0..width as usize {
                     let offset = row * stride + col * 4;
-                    if offset + 3 >= mapping.length() { return None; }
+                    if offset + 3 >= mapping.length() {
+                        return None;
+                    }
                     let px = unsafe { ptr.add(offset) };
                     match fourcc {
                         Fourcc::Argb8888 => unsafe {
                             // LE layout: [B, G, R, A]
                             rgba.push(*px.add(2)); // R
                             rgba.push(*px.add(1)); // G
-                            rgba.push(*px       ); // B
+                            rgba.push(*px); // B
                             rgba.push(*px.add(3)); // A
                         },
                         Fourcc::Xrgb8888 => unsafe {
                             // LE layout: [B, G, R, X] — treat X as fully opaque
                             rgba.push(*px.add(2)); // R
                             rgba.push(*px.add(1)); // G
-                            rgba.push(*px       ); // B
-                            rgba.push(255);        // A
+                            rgba.push(*px); // B
+                            rgba.push(255); // A
                         },
                         other => {
                             tracing::debug!("cursor read: unsupported DMA-BUF fourcc {other:?}");
@@ -613,25 +724,34 @@ fn read_cursor_surface_pixels_gpu(
         get_dmabuf(&*buf).ok().cloned()
     })?;
 
-    let width  = dmabuf.size().w as u32;
+    let width = dmabuf.size().w as u32;
     let height = dmabuf.size().h as u32;
-    tracing::debug!("cursor GPU readback: importing {width}x{height} DMA-BUF modifier={:?}", dmabuf.format().modifier);
+    tracing::debug!(
+        "cursor GPU readback: importing {width}x{height} DMA-BUF modifier={:?}",
+        dmabuf.format().modifier
+    );
 
-    let texture = renderer.import_dmabuf(&dmabuf, None)
+    let texture = renderer
+        .import_dmabuf(&dmabuf, None)
         .map_err(|e| tracing::debug!("cursor GPU readback: import_dmabuf failed: {e:?}"))
         .ok()?;
 
     let region = Rectangle::new((0, 0).into(), (width as i32, height as i32).into());
     // Abgr8888 = GL_RGBA + GL_UNSIGNED_BYTE → bytes stored as [R, G, B, A] — RGBA order.
-    let mapping = renderer.copy_texture(&texture, region, Fourcc::Abgr8888)
+    let mapping = renderer
+        .copy_texture(&texture, region, Fourcc::Abgr8888)
         .map_err(|e| tracing::debug!("cursor GPU readback: copy_texture failed: {e:?}"))
         .ok()?;
 
-    let data = renderer.map_texture(&mapping)
+    let data = renderer
+        .map_texture(&mapping)
         .map_err(|e| tracing::debug!("cursor GPU readback: map_texture failed: {e:?}"))
         .ok()?;
 
     let rgba = data.to_vec();
-    tracing::debug!("cursor GPU readback: ok — {} bytes for {width}x{height}", rgba.len());
+    tracing::debug!(
+        "cursor GPU readback: ok — {} bytes for {width}x{height}",
+        rgba.len()
+    );
     Some((width, height, rgba))
 }

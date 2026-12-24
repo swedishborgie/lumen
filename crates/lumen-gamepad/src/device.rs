@@ -4,9 +4,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::os::fd::AsRawFd as _;
 
 use evdev::{
-    uinput::VirtualDevice,
-    AbsInfo, AbsoluteAxisCode as Abs, AttributeSet, EventSummary, FFEffectCode, FFStatusCode,
-    InputEvent as EvdevEvent, KeyCode, UInputCode, UinputAbsSetup,
+    uinput::VirtualDevice, AbsInfo, AbsoluteAxisCode as Abs, AttributeSet, EventSummary,
+    FFEffectCode, FFStatusCode, InputEvent as EvdevEvent, KeyCode, UInputCode, UinputAbsSetup,
 };
 
 use crate::{AxisMapping, ButtonMapping, GamepadError, HapticCommand};
@@ -116,7 +115,13 @@ impl GamepadDevice {
             keys.iter().count(),
             n_abs,
         );
-        Ok(Self { device, buttons, axes, free_ids, effects: HashMap::new() })
+        Ok(Self {
+            device,
+            buttons,
+            axes,
+            free_ids,
+            effects: HashMap::new(),
+        })
     }
 
     /// Emit a button event.
@@ -138,13 +143,21 @@ impl GamepadDevice {
 
         let mut events: Vec<EvdevEvent> = Vec::with_capacity(2);
 
-        events.push(EvdevEvent::new(evdev::EventType::KEY.0, mapping.btn_code, i32::from(pressed)));
+        events.push(EvdevEvent::new(
+            evdev::EventType::KEY.0,
+            mapping.btn_code,
+            i32::from(pressed),
+        ));
 
         if let Some(abs_code) = mapping.trigger_abs_code {
             // Trigger button value is 0..1; scale to 0..255.
             #[allow(clippy::cast_possible_truncation)]
             let abs_val = (value.clamp(0.0, 1.0) * 255.0).round() as i32;
-            events.push(EvdevEvent::new(evdev::EventType::ABSOLUTE.0, abs_code, abs_val));
+            events.push(EvdevEvent::new(
+                evdev::EventType::ABSOLUTE.0,
+                abs_code,
+                abs_val,
+            ));
         }
 
         self.device.emit(&events).map_err(GamepadError::Emit)
@@ -168,9 +181,9 @@ impl GamepadDevice {
 
         #[allow(clippy::cast_possible_truncation)]
         let scaled: i32 = match abs_code {
-            2 | 5   => ((value.clamp(-1.0, 1.0) + 1.0) * 0.5 * 255.0).round() as i32,
+            2 | 5 => ((value.clamp(-1.0, 1.0) + 1.0) * 0.5 * 255.0).round() as i32,
             16 | 17 => value.round() as i32,
-            _       => (value.clamp(-1.0, 1.0) * 32_767.0).round() as i32,
+            _ => (value.clamp(-1.0, 1.0) * 32_767.0).round() as i32,
         };
 
         let event = EvdevEvent::new(evdev::EventType::ABSOLUTE.0, abs_code, scaled);
@@ -204,7 +217,11 @@ impl GamepadDevice {
                                 self.free_ids.remove(&id);
                                 let effect = upload.effect();
                                 let (strong, weak, duration) =
-                                    if let evdev::FFEffectKind::Rumble { strong_magnitude, weak_magnitude } = effect.kind {
+                                    if let evdev::FFEffectKind::Rumble {
+                                        strong_magnitude,
+                                        weak_magnitude,
+                                    } = effect.kind
+                                    {
                                         (strong_magnitude, weak_magnitude, effect.replay.length)
                                     } else {
                                         (0, 0, 0)
@@ -239,7 +256,10 @@ impl GamepadDevice {
                             weak_magnitude: weak as f32 / FF_MAG_SCALE,
                             duration_ms,
                         });
-                        trace!("gamepad FF: play effect id={} strong={strong} weak={weak}", effect_id.0);
+                        trace!(
+                            "gamepad FF: play effect id={} strong={strong} weak={weak}",
+                            effect_id.0
+                        );
                     }
                 }
                 _ => {}
@@ -259,11 +279,10 @@ impl GamepadDevice {
 fn abs_setup_for_code(code: u16) -> UinputAbsSetup {
     let abs = Abs(code);
     match code {
-        2 | 5   => UinputAbsSetup::new(abs, AbsInfo::new(0, 0, 255, 0, 0, 0)),
+        2 | 5 => UinputAbsSetup::new(abs, AbsInfo::new(0, 0, 255, 0, 0, 0)),
         16 | 17 => UinputAbsSetup::new(abs, AbsInfo::new(0, -1, 1, 0, 0, 0)),
-        _       => UinputAbsSetup::new(abs, AbsInfo::new(0, -32_767, 32_767, 16, 128, 0)),
+        _ => UinputAbsSetup::new(abs, AbsInfo::new(0, -32_767, 32_767, 16, 128, 0)),
     }
 }
-
 
 // (end of file)

@@ -5,8 +5,8 @@
 //! (no monitor), encoded to Opus packets, and delivered via a Tokio channel.
 
 pub mod capture;
-pub mod types;
 mod pw_sink;
+pub mod types;
 
 pub use capture::{AudioCapture, BitrateHandle};
 pub use types::{AudioConfig, OpusPacket};

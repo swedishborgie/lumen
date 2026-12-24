@@ -9,21 +9,18 @@ use crate::cli::{Args, LogOutput};
 /// If `RUST_LOG` is set it is used as-is; otherwise sensible per-crate
 /// `info` defaults are applied.
 pub fn init(args: &Args) -> Result<()> {
-    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| {
-            tracing_subscriber::EnvFilter::new("")
-                .add_directive("lumen=info".parse().unwrap())
-                .add_directive("lumen_compositor=info".parse().unwrap())
-                .add_directive("lumen_audio=info".parse().unwrap())
-                .add_directive("lumen_encode=info".parse().unwrap())
-                .add_directive("lumen_webrtc=info".parse().unwrap())
-                .add_directive("lumen_web=info".parse().unwrap())
-        });
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        tracing_subscriber::EnvFilter::new("")
+            .add_directive("lumen=info".parse().unwrap())
+            .add_directive("lumen_compositor=info".parse().unwrap())
+            .add_directive("lumen_audio=info".parse().unwrap())
+            .add_directive("lumen_encode=info".parse().unwrap())
+            .add_directive("lumen_webrtc=info".parse().unwrap())
+            .add_directive("lumen_web=info".parse().unwrap())
+    });
     match &args.log_output {
         LogOutput::Stderr => {
-            tracing_subscriber::fmt()
-                .with_env_filter(env_filter)
-                .init();
+            tracing_subscriber::fmt().with_env_filter(env_filter).init();
         }
         LogOutput::Journald => {
             use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -39,9 +36,7 @@ pub fn init(args: &Args) -> Result<()> {
                         .init();
                 }
                 Err(e) => {
-                    tracing_subscriber::fmt()
-                        .with_env_filter(env_filter)
-                        .init();
+                    tracing_subscriber::fmt().with_env_filter(env_filter).init();
                     tracing::warn!("journald unavailable ({e}), falling back to stderr");
                 }
             }

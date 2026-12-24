@@ -4,8 +4,8 @@
 //! configured path. Tests read the file via `podman exec cat` and assert on
 //! the events without needing pixel decoding.
 
-use std::fs::{OpenOptions, File};
-use std::io::{Write, Result as IoResult};
+use std::fs::{File, OpenOptions};
+use std::io::{Result as IoResult, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -59,7 +59,6 @@ impl EventLog {
         let _ = writeln!(self.file, "{json}");
         let _ = self.file.flush();
     }
-
 }
 
 /// Current Unix time in milliseconds.

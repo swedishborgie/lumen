@@ -4,8 +4,8 @@ use std::time::Instant;
 use anyhow::Result;
 use bytes::Bytes;
 
-use lumen_compositor::CapturedFrame;
 use crate::codec::VideoCodec;
+use lumen_compositor::CapturedFrame;
 
 /// Configuration for the video encoder.
 #[derive(Debug, Clone)]
@@ -120,7 +120,12 @@ pub fn probe_supported_vaapi_codecs(config: &EncoderConfig) -> Vec<VideoCodec> {
         return vec![];
     }
 
-    let candidates = [VideoCodec::H264, VideoCodec::H265, VideoCodec::Vp9, VideoCodec::Av1];
+    let candidates = [
+        VideoCodec::H264,
+        VideoCodec::H265,
+        VideoCodec::Vp9,
+        VideoCodec::Av1,
+    ];
     candidates
         .iter()
         .filter(|&&codec| {
@@ -158,7 +163,12 @@ pub fn probe_nvenc(config: &EncoderConfig) -> bool {
 pub fn create_encoder(config: &EncoderConfig) -> Result<Box<dyn VideoEncoder>> {
     // NVENC path: only when feature is enabled and a CUDA device is configured.
     #[cfg(feature = "nvenc")]
-    if config.cuda_device.as_deref().map(|d| !d.is_empty()).unwrap_or(false) {
+    if config
+        .cuda_device
+        .as_deref()
+        .map(|d| !d.is_empty())
+        .unwrap_or(false)
+    {
         match crate::nvenc::NvencEncoder::new(config) {
             Ok(enc) => {
                 tracing::info!("Using NVENC hardware encoder");
@@ -171,7 +181,12 @@ pub fn create_encoder(config: &EncoderConfig) -> Result<Box<dyn VideoEncoder>> {
     }
 
     // VA-API path: only attempt if a non-empty render node path is specified.
-    if config.render_node.as_deref().map(|p| !p.as_os_str().is_empty()).unwrap_or(false) {
+    if config
+        .render_node
+        .as_deref()
+        .map(|p| !p.as_os_str().is_empty())
+        .unwrap_or(false)
+    {
         match crate::vaapi::VaapiEncoder::new(config) {
             Ok(enc) => {
                 tracing::info!("Using VA-API hardware encoder ({})", config.codec);
@@ -189,7 +204,10 @@ pub fn create_encoder(config: &EncoderConfig) -> Result<Box<dyn VideoEncoder>> {
                             return Ok(Box::new(enc));
                         }
                         Err(e2) => {
-                            tracing::warn!("VA-API H264 fallback also unavailable ({}), falling back to x264", e2);
+                            tracing::warn!(
+                                "VA-API H264 fallback also unavailable ({}), falling back to x264",
+                                e2
+                            );
                         }
                     }
                 } else {

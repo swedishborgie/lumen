@@ -350,14 +350,18 @@ impl E2eClient {
                     self.video_mid = Some(data.mid);
                 }
                 self.sink.push_video_frame(&data.data);
-                self.events.push(E2eEvent::VideoFrame { bytes: data.data.len() });
+                self.events.push(E2eEvent::VideoFrame {
+                    bytes: data.data.len(),
+                });
             }
             Codec::Opus => {
                 if self.audio_mid.is_none() {
                     self.audio_mid = Some(data.mid);
                 }
                 self.sink.push_audio_packet(&data.data);
-                self.events.push(E2eEvent::AudioPacket { bytes: data.data.len() });
+                self.events.push(E2eEvent::AudioPacket {
+                    bytes: data.data.len(),
+                });
             }
             other => {
                 tracing::debug!("e2e client: ignoring media codec {other:?}");
@@ -374,7 +378,11 @@ impl E2eClient {
             .find(|a| a.ip().is_loopback() == prefer_loopback)
             .or_else(|| self.local_candidates.first())
             .copied()
-            .unwrap_or_else(|| self.socket.local_addr().unwrap_or(([127, 0, 0, 1], 0).into()))
+            .unwrap_or_else(|| {
+                self.socket
+                    .local_addr()
+                    .unwrap_or(([127, 0, 0, 1], 0).into())
+            })
     }
 }
 

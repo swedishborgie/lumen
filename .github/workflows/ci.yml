@@ -34,10 +34,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      # Pinned so the fmt/clippy gate matches docker/Dockerfile (rustup 1.93);
+      # a floating `stable` can reformat differently across releases.
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.93.0
         with:
-          components: clippy
+          components: clippy, rustfmt
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -79,9 +81,9 @@ jobs:
             libssl-dev \
             ffmpeg
 
-      # Note: no `cargo fmt --check` gate — the codebase is hand-formatted and
-      # not rustfmt-clean; adding one would be a large unrelated cleanup.
-      # Revisit once the tree is formatted.
+      # Fail fast on formatting drift before paying for clippy + tests.
+      - name: Rustfmt
+        run: cargo fmt --all --check
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets
@@ -131,8 +133,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      # Pinned to match the unit job and docker/Dockerfile (see comment there).
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.93.0
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2

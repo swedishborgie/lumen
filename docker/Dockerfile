@@ -38,9 +38,10 @@ RUN cargo chef prepare --recipe-path recipe.json
 
 # =============================================================================
 # Stage 2 — Builder
-#   1. Compiles all third-party dependencies from the recipe (cached layer).
+#   1. Verifies rustfmt-cleanliness of the workspace source.
+#   2. Compiles all third-party dependencies from the recipe (cached layer).
 #      This layer is only invalidated when Cargo.toml / Cargo.lock changes.
-#   2. Compiles the application code on top (fast; re-runs on source changes).
+#   3. Compiles the application code on top (fast; re-runs on source changes).
 # =============================================================================
 FROM docker.io/ubuntu:25.10 AS builder
 
@@ -99,8 +100,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # ── Rust toolchain ─────────────────────────────────────────────────────────────
-RUN curl https://sh.rustup.rs -sSf | sh -s -- -y --default-toolchain stable --profile minimal
+# Pinned (not `stable`) so the fmt gate matches .github/workflows/ci.yml;
+# floating toolchains can reformat differently across rustc releases.
+RUN curl https://sh.rustup.rs -sSf | sh -s -- -y --default-toolchain 1.93.0 --profile minimal
 ENV PATH="/root/.cargo/bin:${PATH}"
+
+# rustfmt: the build doubles as the formatting gate for release builds too,
+# mirroring the `Rustfmt` step in ci.yml.
+RUN rustup component add rustfmt
 
 RUN cargo install cargo-chef --locked --version 0.1.77
 
@@ -126,6 +133,10 @@ COPY web/         web/
 # and build.rs falls back to the version in Cargo.toml.
 ARG LUMEN_VERSION=
 ENV LUMEN_VERSION=$LUMEN_VERSION
+
+# Formatting gate: run before compiling so unformatted sources fail the build
+# (and the release) instead of silently shipping. Mirrors ci.yml's Rustfmt step.
+RUN cargo fmt --all --check
 
 RUN cargo build --release -p lumen --bin lumen && cargo build --release -p lumen-e2e-fixture --bin lumen-e2e-fixture
 # Stage 2 — Runtime

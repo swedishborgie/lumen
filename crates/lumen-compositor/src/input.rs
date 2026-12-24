@@ -83,7 +83,6 @@ pub enum InputEvent {
     // ── Gamepad events ────────────────────────────────────────────────────────
     // These are dispatched at the orchestration layer (main.rs) to lumen-gamepad
     // and are never injected into the Smithay seat.
-
     /// A gamepad was connected in the browser.
     GamepadConnected {
         /// Gamepad slot index (0–3).
@@ -169,7 +168,10 @@ pub fn inject_input(state: &mut AppState, event: InputEvent) {
     let time = InputTime::now();
 
     match event {
-        InputEvent::KeyboardKey { scancode, state: key_state } => {
+        InputEvent::KeyboardKey {
+            scancode,
+            state: key_state,
+        } => {
             inject_key(state, serial, time, scancode, key_state);
         }
         InputEvent::PointerMotion { x, y } => {
@@ -178,12 +180,21 @@ pub fn inject_input(state: &mut AppState, event: InputEvent) {
         InputEvent::PointerMotionRelative { dx, dy } => {
             inject_pointer_motion_relative(state, serial, time, dx, dy);
         }
-        InputEvent::PointerButton { btn, state: btn_state } => {
+        InputEvent::PointerButton {
+            btn,
+            state: btn_state,
+        } => {
             let n_windows = state.space.elements().count();
             tracing::debug!(btn, btn_state, n_windows, "inject_input: PointerButton");
             inject_pointer_button(state, serial, time, btn, btn_state);
         }
-        InputEvent::PointerAxis { x, y, source, v120_x, v120_y } => {
+        InputEvent::PointerAxis {
+            x,
+            y,
+            source,
+            v120_x,
+            v120_y,
+        } => {
             inject_pointer_axis(state, time, x, y, source, v120_x, v120_y);
         }
         // ClipboardWrite is handled at the orchestration layer (main.rs) before
@@ -200,33 +211,45 @@ pub fn inject_input(state: &mut AppState, event: InputEvent) {
     }
 }
 
-fn inject_key(state: &mut AppState, serial: Serial, time: InputTime, scancode: u32, key_state: u32) {
+fn inject_key(
+    state: &mut AppState,
+    serial: Serial,
+    time: InputTime,
+    scancode: u32,
+    key_state: u32,
+) {
     let keyboard = state.seat.get_keyboard().unwrap();
 
     // XKB keycodes are evdev scancode + 8.
     let keycode = Keycode::from(scancode + 8);
-    let smithay_state = if key_state == 1 { KeyState::Pressed } else { KeyState::Released };
+    let smithay_state = if key_state == 1 {
+        KeyState::Pressed
+    } else {
+        KeyState::Released
+    };
 
     // Set focus to the topmost window surface if we don't already have one.
-    let focus_surface: Option<WlSurface> = state.space.elements()
+    let focus_surface: Option<WlSurface> = state
+        .space
+        .elements()
         .rev()
         .find_map(|w| w.wl_surface().map(|s| (*s).clone()));
 
-    tracing::debug!(scancode, xkb_code = scancode + 8, ?smithay_state,
-        has_focus = focus_surface.is_some(), "inject_key");
+    tracing::debug!(
+        scancode,
+        xkb_code = scancode + 8,
+        ?smithay_state,
+        has_focus = focus_surface.is_some(),
+        "inject_key"
+    );
 
     if let Some(ref surface) = focus_surface {
         keyboard.set_focus(state, Some(surface.clone()), serial);
     }
 
-    keyboard.input::<(), _>(
-        state,
-        keycode,
-        smithay_state,
-        serial,
-        time,
-        |_, _, _| FilterResult::Forward,
-    );
+    keyboard.input::<(), _>(state, keycode, smithay_state, serial, time, |_, _, _| {
+        FilterResult::Forward
+    });
 }
 
 fn inject_pointer_motion(state: &mut AppState, serial: Serial, time: InputTime, x: f64, y: f64) {
@@ -238,15 +261,27 @@ fn inject_pointer_motion(state: &mut AppState, serial: Serial, time: InputTime, 
     state.cursor_pos = location;
 
     // Resolve the actual surface under the cursor, including popup surfaces.
-    let focus = surface_under_at(state, location)
-        .map(|(s, offset)| (s, offset.to_f64()));
+    let focus = surface_under_at(state, location).map(|(s, offset)| (s, offset.to_f64()));
 
     if focus.is_none() {
         let n = state.space.elements().count();
-        tracing::debug!(x, y, n_windows = n, "inject_pointer_motion: no surface under cursor");
+        tracing::debug!(
+            x,
+            y,
+            n_windows = n,
+            "inject_pointer_motion: no surface under cursor"
+        );
     }
 
-    pointer.motion(state, focus, &MotionEvent { location, serial, time });
+    pointer.motion(
+        state,
+        focus,
+        &MotionEvent {
+            location,
+            serial,
+            time,
+        },
+    );
     pointer.frame(state);
 }
 
@@ -256,7 +291,13 @@ fn inject_pointer_motion(state: &mut AppState, serial: Serial, time: InputTime, 
 /// Delivers both a `zwp_relative_pointer_v1` event (which games consume for
 /// camera / aim control) and a `wl_pointer.motion` at the updated absolute
 /// position (for surface-focus bookkeeping and non-relative-aware clients).
-fn inject_pointer_motion_relative(state: &mut AppState, serial: Serial, time: InputTime, dx: f64, dy: f64) {
+fn inject_pointer_motion_relative(
+    state: &mut AppState,
+    serial: Serial,
+    time: InputTime,
+    dx: f64,
+    dy: f64,
+) {
     let pointer = state.seat.get_pointer().unwrap();
 
     // Advance the virtual cursor position and clamp to the output bounds so
@@ -267,8 +308,7 @@ fn inject_pointer_motion_relative(state: &mut AppState, serial: Serial, time: In
     state.cursor_pos = Point::from((new_x, new_y));
 
     // Resolve the surface under the updated cursor position.
-    let focus = surface_under_at(state, state.cursor_pos)
-        .map(|(s, offset)| (s, offset.to_f64()));
+    let focus = surface_under_at(state, state.cursor_pos).map(|(s, offset)| (s, offset.to_f64()));
 
     // Deliver the relative motion event — this is what fullscreen games (e.g.
     // Steam games using SDL) rely on for mouse-look / camera control.
@@ -285,18 +325,34 @@ fn inject_pointer_motion_relative(state: &mut AppState, serial: Serial, time: In
     // Also deliver an absolute motion event so that the focused surface's
     // wl_pointer.enter / wl_pointer.motion serial stays up to date, and so
     // that any client that does not use relative pointer still gets movement.
-    pointer.motion(state, focus, &MotionEvent { location: state.cursor_pos, serial, time });
+    pointer.motion(
+        state,
+        focus,
+        &MotionEvent {
+            location: state.cursor_pos,
+            serial,
+            time,
+        },
+    );
     pointer.frame(state);
 }
 
-fn inject_pointer_button(state: &mut AppState, serial: Serial, time: InputTime, btn: u32, btn_state: u32) {
+fn inject_pointer_button(
+    state: &mut AppState,
+    serial: Serial,
+    time: InputTime,
+    btn: u32,
+    btn_state: u32,
+) {
     // On press, set keyboard focus to the topmost window's surface.  This is needed for
     // wl_data_device::set_selection (copy) to work when the user copies via right-click
     // menu without any prior keyboard interaction.  We focus the toplevel (not the popup)
     // because keyboard focus belongs to the application window, not its transient popups.
     if btn_state == 1 {
         let keyboard = state.seat.get_keyboard().unwrap();
-        let focus_surface: Option<WlSurface> = state.space.elements()
+        let focus_surface: Option<WlSurface> = state
+            .space
+            .elements()
             .rev()
             .find_map(|w| w.wl_surface().map(|s| (*s).clone()));
         if let Some(surface) = focus_surface {
@@ -305,8 +361,20 @@ fn inject_pointer_button(state: &mut AppState, serial: Serial, time: InputTime, 
     }
 
     let pointer = state.seat.get_pointer().unwrap();
-    let button_state = if btn_state == 1 { ButtonState::Pressed } else { ButtonState::Released };
-    pointer.button(state, &ButtonEvent { serial, time, button: btn, state: button_state });
+    let button_state = if btn_state == 1 {
+        ButtonState::Pressed
+    } else {
+        ButtonState::Released
+    };
+    pointer.button(
+        state,
+        &ButtonEvent {
+            serial,
+            time,
+            button: btn,
+            state: button_state,
+        },
+    );
     pointer.frame(state);
 }
 
@@ -322,10 +390,10 @@ fn inject_pointer_axis(
     let pointer = state.seat.get_pointer().unwrap();
 
     let axis_src = match source.as_deref() {
-        Some("wheel")      => Some(AxisSource::Wheel),
+        Some("wheel") => Some(AxisSource::Wheel),
         Some("continuous") => Some(AxisSource::Continuous),
-        Some("finger")     => Some(AxisSource::Finger),
-        _                  => None,
+        Some("finger") => Some(AxisSource::Finger),
+        _ => None,
     };
 
     let mut frame = AxisFrame::new(time);
@@ -334,11 +402,15 @@ fn inject_pointer_axis(
     }
     if x != 0.0 {
         frame = frame.value(Axis::Horizontal, x);
-        if let Some(v) = v120_x { frame = frame.v120(Axis::Horizontal, v); }
+        if let Some(v) = v120_x {
+            frame = frame.v120(Axis::Horizontal, v);
+        }
     }
     if y != 0.0 {
         frame = frame.value(Axis::Vertical, y);
-        if let Some(v) = v120_y { frame = frame.v120(Axis::Vertical, v); }
+        if let Some(v) = v120_y {
+            frame = frame.v120(Axis::Vertical, v);
+        }
     }
     pointer.axis(state, frame);
     pointer.frame(state);

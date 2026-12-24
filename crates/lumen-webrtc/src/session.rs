@@ -13,7 +13,7 @@ use str0m::{
     format::{Codec, PayloadParams},
     media::{Frequency, MediaKind, MediaTime, Mid, Pt},
     net::{Protocol, Receive},
-    Candidate, Event, Input, IceConnectionState, Output, Rtc,
+    Candidate, Event, IceConnectionState, Input, Output, Rtc,
 };
 use tokio::sync::{mpsc, Notify};
 use webrtc_util::conn::Conn;
@@ -113,7 +113,13 @@ impl WebRtcSession {
         {
             let cc = rtc_config.codec_config();
             cc.enable_h265(false); // remove the default level-5.2 entry
-            cc.add_h265(Pt::new_with_value(102), Some(Pt::new_with_value(103)), 1, 0, 186); // Main, Main tier, Level 6.2
+            cc.add_h265(
+                Pt::new_with_value(102),
+                Some(Pt::new_with_value(103)),
+                1,
+                0,
+                186,
+            ); // Main, Main tier, Level 6.2
         }
         let mut rtc = rtc_config.build(Instant::now());
 
@@ -271,8 +277,7 @@ impl WebRtcSession {
         }
 
         // Spawn receiver task: relay_conn → channel (bridges async recv to sync session loop).
-        let (recv_tx, recv_rx) =
-            mpsc::channel::<(Vec<u8>, std::net::SocketAddr)>(1024);
+        let (recv_tx, recv_rx) = mpsc::channel::<(Vec<u8>, std::net::SocketAddr)>(1024);
         {
             let conn = relay_conn.clone();
             relay.tasks.push(tokio::spawn(async move {
@@ -294,8 +299,7 @@ impl WebRtcSession {
         }
 
         // Spawn sender task: channel → relay_conn (bridges sync session loop to async send).
-        let (send_tx, mut send_rx) =
-            mpsc::channel::<(Vec<u8>, std::net::SocketAddr)>(1024);
+        let (send_tx, mut send_rx) = mpsc::channel::<(Vec<u8>, std::net::SocketAddr)>(1024);
         {
             let conn = relay_conn;
             relay.tasks.push(tokio::spawn(async move {
@@ -334,21 +338,29 @@ impl WebRtcSession {
         let now = Instant::now();
         if let Some(prev) = self.last_push_video_at {
             let interval_ms = now.duration_since(prev).as_secs_f64() * 1000.0;
-            tracing::debug!(interval_ms, pts_ms = frame.pts_ms, keyframe = frame.is_keyframe, "push_video interval");
+            tracing::debug!(
+                interval_ms,
+                pts_ms = frame.pts_ms,
+                keyframe = frame.is_keyframe,
+                "push_video interval"
+            );
         }
         self.last_push_video_at = Some(now);
 
         let pts_90k = frame.pts_ms * 90;
         let rtp_time = MediaTime::new(pts_90k, Frequency::NINETY_KHZ);
-        let writer = self.rtc.writer(mid)
+        let writer = self
+            .rtc
+            .writer(mid)
             .ok_or_else(|| anyhow!("No video writer for {:?}", mid))?;
         let target_codec = match frame.codec {
             lumen_encode::VideoCodec::H264 => Codec::H264,
             lumen_encode::VideoCodec::H265 => Codec::H265,
-            lumen_encode::VideoCodec::Vp9  => Codec::Vp9,
-            lumen_encode::VideoCodec::Av1  => Codec::Av1,
+            lumen_encode::VideoCodec::Vp9 => Codec::Vp9,
+            lumen_encode::VideoCodec::Av1 => Codec::Av1,
         };
-        let pt = writer.payload_params()
+        let pt = writer
+            .payload_params()
             .find(|p| p.spec().codec == target_codec)
             .map(PayloadParams::pt);
         let pt = match pt {
@@ -365,7 +377,8 @@ impl WebRtcSession {
                 return Ok(());
             }
         };
-        let result = writer.write(pt, frame.captured_at, rtp_time, frame.data.to_vec())
+        let result = writer
+            .write(pt, frame.captured_at, rtp_time, frame.data.to_vec())
             .map_err(|e| anyhow!("Video write error: {:?}", e));
         if result.is_ok() {
             // Wake the drive task immediately so it can flush the queued RTP
@@ -383,13 +396,17 @@ impl WebRtcSession {
         };
         let pts_48k = packet.pts_samples;
         let rtp_time = MediaTime::new(pts_48k, Frequency::FORTY_EIGHT_KHZ);
-        let writer = self.rtc.writer(mid)
+        let writer = self
+            .rtc
+            .writer(mid)
             .ok_or_else(|| anyhow!("No audio writer for {:?}", mid))?;
-        let pt = writer.payload_params()
+        let pt = writer
+            .payload_params()
             .find(|p| matches!(p.spec().codec, Codec::Opus))
             .map(PayloadParams::pt)
             .ok_or_else(|| anyhow!("No Opus PT negotiated"))?;
-        writer.write(pt, Instant::now(), rtp_time, packet.data.to_vec())
+        writer
+            .write(pt, Instant::now(), rtp_time, packet.data.to_vec())
             .map_err(|e| anyhow!("Audio write error: {:?}", e))
     }
 
@@ -486,7 +503,8 @@ impl WebRtcSession {
                         proto: Protocol::Udp,
                         source: remote_addr,
                         destination,
-                        contents: buf[..n].try_into()
+                        contents: buf[..n]
+                            .try_into()
                             .map_err(|_| anyhow!("Datagram too small"))?,
                     };
                     let _ = self.rtc.handle_input(Input::Receive(now, recv));
@@ -525,20 +543,20 @@ impl WebRtcSession {
                     tracing::info!("Data channel opened: id={:?} label={:?}", cid, label);
                     self.dc_channel_id = Some(cid);
                 }
-                Ok(Output::Event(Event::MediaAdded(added))) => {
-                    match added.kind {
-                        MediaKind::Video if self.video_mid.is_none() => {
-                            tracing::info!("Video mid: {:?}", added.mid);
-                            self.video_mid = Some(added.mid);
-                        }
-                        MediaKind::Audio if self.audio_mid.is_none() => {
-                            tracing::info!("Audio mid: {:?}", added.mid);
-                            self.audio_mid = Some(added.mid);
-                        }
-                        _ => {}
+                Ok(Output::Event(Event::MediaAdded(added))) => match added.kind {
+                    MediaKind::Video if self.video_mid.is_none() => {
+                        tracing::info!("Video mid: {:?}", added.mid);
+                        self.video_mid = Some(added.mid);
                     }
-                }
-                Ok(Output::Event(Event::IceConnectionStateChange(IceConnectionState::Disconnected))) => {
+                    MediaKind::Audio if self.audio_mid.is_none() => {
+                        tracing::info!("Audio mid: {:?}", added.mid);
+                        self.audio_mid = Some(added.mid);
+                    }
+                    _ => {}
+                },
+                Ok(Output::Event(Event::IceConnectionStateChange(
+                    IceConnectionState::Disconnected,
+                ))) => {
                     return Ok((SessionState::Closed, next_wakeup));
                 }
                 Ok(Output::Event(Event::ChannelData(data))) => {
@@ -555,8 +573,11 @@ impl WebRtcSession {
                             self.input_events.push(ev);
                         }
                         Err(e) => {
-                            tracing::warn!("Data channel parse error: {} — raw: {:?}",
-                                e, String::from_utf8_lossy(&data.data));
+                            tracing::warn!(
+                                "Data channel parse error: {} — raw: {:?}",
+                                e,
+                                String::from_utf8_lossy(&data.data)
+                            );
                         }
                     }
                 }

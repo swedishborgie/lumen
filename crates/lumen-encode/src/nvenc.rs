@@ -8,7 +8,11 @@
 //! GPU→CPU→GPU round-trip).  Requires NVIDIA driver 470+ for DMA-BUF import
 //! and FFmpeg built with `--enable-nvenc --enable-cuda`.
 // FFI with ffmpeg-sys-next uses many intentional numeric casts.
-#![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_possible_wrap)]
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
 
 use std::collections::VecDeque;
 use std::ffi::CString;
@@ -32,15 +36,21 @@ struct AvFramePtr(*mut AVFrame);
 impl AvFramePtr {
     unsafe fn alloc() -> Result<Self> {
         let p = av_frame_alloc();
-        if p.is_null() { bail!("av_frame_alloc failed"); }
+        if p.is_null() {
+            bail!("av_frame_alloc failed");
+        }
         Ok(Self(p))
     }
-    fn as_mut(&mut self) -> *mut AVFrame { self.0 }
+    fn as_mut(&mut self) -> *mut AVFrame {
+        self.0
+    }
 }
 impl Drop for AvFramePtr {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            unsafe { av_frame_free(&mut self.0); }
+            unsafe {
+                av_frame_free(&mut self.0);
+            }
         }
     }
 }
@@ -50,27 +60,33 @@ struct AvPacketPtr(*mut AVPacket);
 impl AvPacketPtr {
     unsafe fn alloc() -> Result<Self> {
         let p = av_packet_alloc();
-        if p.is_null() { bail!("av_packet_alloc failed"); }
+        if p.is_null() {
+            bail!("av_packet_alloc failed");
+        }
         Ok(Self(p))
     }
-    fn as_mut(&mut self) -> *mut AVPacket { self.0 }
+    fn as_mut(&mut self) -> *mut AVPacket {
+        self.0
+    }
 }
 impl Drop for AvPacketPtr {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            unsafe { av_packet_free(&mut self.0); }
+            unsafe {
+                av_packet_free(&mut self.0);
+            }
         }
     }
 }
 
 pub struct NvencEncoder {
     codec_ctx: *mut AVCodecContext,
-    cuda_device_ctx: *mut AVBufferRef,    // CUDA device for NVENC encoding
-    hw_frames_ctx: *mut AVBufferRef,      // CUDA NV12 frames pool for the encoder
+    cuda_device_ctx: *mut AVBufferRef, // CUDA device for NVENC encoding
+    hw_frames_ctx: *mut AVBufferRef,   // CUDA NV12 frames pool for the encoder
 
     // Zero-copy DMA-BUF path
-    drm_device_ctx: *mut AVBufferRef,     // DRM device context (DRM_PRIME frame import)
-    drm_frames_ctx: *mut AVBufferRef,     // DRM hw_frames_ctx (ARGB8888/BGRA, no pool)
+    drm_device_ctx: *mut AVBufferRef, // DRM device context (DRM_PRIME frame import)
+    drm_frames_ctx: *mut AVBufferRef, // DRM hw_frames_ctx (ARGB8888/BGRA, no pool)
     filter_graph: *mut AVFilterGraph,
     filter_buffersrc: *mut AVFilterContext,
     filter_buffersink: *mut AVFilterContext,
@@ -115,10 +131,10 @@ impl NvencEncoder {
         let h = config.height as i32;
 
         unsafe {
-            let cuda_device_cstr = CString::new(cuda_device)
-                .context("Invalid CUDA device string")?;
-            let drm_path_cstr = CString::new(render_node.as_str())
-                .context("Invalid render node path")?;
+            let cuda_device_cstr =
+                CString::new(cuda_device).context("Invalid CUDA device string")?;
+            let drm_path_cstr =
+                CString::new(render_node.as_str()).context("Invalid render node path")?;
 
             // ----------------------------------------------------------------
             // 1. CUDA device context (for NVENC encoding)
@@ -135,7 +151,8 @@ impl NvencEncoder {
                 bail!(
                     "av_hwdevice_ctx_create (CUDA) failed for device {}: error {}; \
                      ensure NVIDIA drivers are installed and FFmpeg has CUDA support",
-                    cuda_device, ret
+                    cuda_device,
+                    ret
                 );
             }
 
@@ -154,7 +171,8 @@ impl NvencEncoder {
                 av_buffer_unref(&mut cuda_device_ctx);
                 bail!(
                     "av_hwdevice_ctx_create (DRM) failed for {}: error {}",
-                    render_node, ret
+                    render_node,
+                    ret
                 );
             }
 
@@ -182,7 +200,10 @@ impl NvencEncoder {
             (*codec_ctx).height = h;
             (*codec_ctx).pix_fmt = AVPixelFormat::AV_PIX_FMT_CUDA;
             (*codec_ctx).time_base = AVRational { num: 1, den: 1000 };
-            (*codec_ctx).framerate = AVRational { num: config.fps as i32, den: 1 };
+            (*codec_ctx).framerate = AVRational {
+                num: config.fps as i32,
+                den: 1,
+            };
             (*codec_ctx).gop_size = (config.fps * 2.0) as i32;
             (*codec_ctx).max_b_frames = 0;
             (*codec_ctx).bit_rate = (config.bitrate_kbps as i64) * 1000;
@@ -235,7 +256,9 @@ impl NvencEncoder {
             av_dict_set(&mut opts, c"tune".as_ptr(), c"ll".as_ptr(), 0);
             av_dict_set(&mut opts, c"rc".as_ptr(), c"vbr".as_ptr(), 0);
             let ret = avcodec_open2(codec_ctx, codec, &mut opts);
-            if !opts.is_null() { av_dict_free(&mut opts); }
+            if !opts.is_null() {
+                av_dict_free(&mut opts);
+            }
             if ret < 0 {
                 avcodec_free_context(&mut (codec_ctx as *mut _));
                 av_buffer_unref(&mut hw_frames_ref);
@@ -262,7 +285,11 @@ impl NvencEncoder {
                     }
                 };
 
-            tracing::info!("NVENC encoder initialised (CUDA device {}, DRI {})", cuda_device, render_node);
+            tracing::info!(
+                "NVENC encoder initialised (CUDA device {}, DRI {})",
+                cuda_device,
+                render_node
+            );
 
             Ok(Self {
                 codec_ctx,
@@ -287,14 +314,16 @@ impl NvencEncoder {
 
     /// Push a DMA-BUF through the filter graph (hwmap → scale_cuda) to obtain
     /// a CUDA NV12 frame, then encode it with h264_nvenc.  Zero GPU→CPU copies.
-    unsafe fn encode_from_dmabuf(
-        &mut self,
-        frame: &CapturedFrame,
-    ) -> Result<Option<EncodedFrame>> {
+    unsafe fn encode_from_dmabuf(&mut self, frame: &CapturedFrame) -> Result<Option<EncodedFrame>> {
         use std::os::unix::io::AsRawFd;
 
-        let dmabuf = frame.dmabuf.as_ref().expect("called encode_from_dmabuf without dmabuf");
-        let fd = dmabuf.handles().next()
+        let dmabuf = frame
+            .dmabuf
+            .as_ref()
+            .expect("called encode_from_dmabuf without dmabuf");
+        let fd = dmabuf
+            .handles()
+            .next()
             .context("DMA-BUF has no handles")?
             .as_raw_fd();
         let stride = dmabuf.strides().next().context("DMA-BUF has no strides")? as isize;
@@ -302,9 +331,11 @@ impl NvencEncoder {
         let size = stride as usize * self.height as usize;
 
         // Build AVDRMFrameDescriptor on the heap; owned by the AVBufferRef below.
-        let desc = av_mallocz(std::mem::size_of::<AVDRMFrameDescriptor>())
-            as *mut AVDRMFrameDescriptor;
-        if desc.is_null() { bail!("av_mallocz for AVDRMFrameDescriptor failed"); }
+        let desc =
+            av_mallocz(std::mem::size_of::<AVDRMFrameDescriptor>()) as *mut AVDRMFrameDescriptor;
+        if desc.is_null() {
+            bail!("av_mallocz for AVDRMFrameDescriptor failed");
+        }
 
         (*desc).nb_objects = 1;
         (*desc).objects[0].fd = fd;
@@ -336,15 +367,23 @@ impl NvencEncoder {
 
         // Hand the DRM_PRIME frame to the filter graph (hwmap + scale_cuda).
         let ret = av_buffersrc_add_frame_flags(
-            self.filter_buffersrc, f, AV_BUFFERSRC_FLAG_KEEP_REF as i32,
+            self.filter_buffersrc,
+            f,
+            AV_BUFFERSRC_FLAG_KEEP_REF as i32,
         );
-        if ret < 0 { bail!("av_buffersrc_add_frame_flags failed: {}", ret); }
+        if ret < 0 {
+            bail!("av_buffersrc_add_frame_flags failed: {}", ret);
+        }
 
         // Receive the resulting CUDA NV12 frame.
         let mut nv12_frame = AvFramePtr::alloc()?;
         let ret = av_buffersink_get_frame(self.filter_buffersink, nv12_frame.as_mut());
-        if ret == AVERROR(EAGAIN) { return Ok(None); }
-        if ret < 0 { bail!("av_buffersink_get_frame failed: {}", ret); }
+        if ret == AVERROR(EAGAIN) {
+            return Ok(None);
+        }
+        if ret < 0 {
+            bail!("av_buffersink_get_frame failed: {}", ret);
+        }
 
         self.send_and_receive(&mut nv12_frame, frame.pts_ms, frame.captured_at)
     }
@@ -366,13 +405,21 @@ impl NvencEncoder {
 
         let mut pkt = AvPacketPtr::alloc()?;
         let ret = avcodec_receive_packet(self.codec_ctx, pkt.as_mut());
-        if ret == AVERROR(EAGAIN) || ret == AVERROR_EOF { return Ok(None); }
-        if ret < 0 { bail!("avcodec_receive_packet failed: {}", ret); }
+        if ret == AVERROR(EAGAIN) || ret == AVERROR_EOF {
+            return Ok(None);
+        }
+        if ret < 0 {
+            bail!("avcodec_receive_packet failed: {}", ret);
+        }
 
         let p = &*pkt.as_mut();
         let data = std::slice::from_raw_parts(p.data, p.size as usize);
         let is_keyframe = (p.flags & AV_PKT_FLAG_KEY) != 0;
-        let pts_ms = if p.pts != AV_NOPTS_VALUE { p.pts as u64 } else { fallback_pts_ms };
+        let pts_ms = if p.pts != AV_NOPTS_VALUE {
+            p.pts as u64
+        } else {
+            fallback_pts_ms
+        };
         // Pop the oldest pending capture instant (FIFO; no B-frames so order is preserved).
         let frame_captured_at = self.pending_captured_at.pop_front().unwrap_or(captured_at);
         self.frame_index += 1;
@@ -390,12 +437,24 @@ impl NvencEncoder {
 impl Drop for NvencEncoder {
     fn drop(&mut self) {
         unsafe {
-            if !self.filter_graph.is_null() { avfilter_graph_free(&mut self.filter_graph); }
-            if !self.codec_ctx.is_null() { avcodec_free_context(&mut (self.codec_ctx as *mut _)); }
-            if !self.hw_frames_ctx.is_null() { av_buffer_unref(&mut self.hw_frames_ctx); }
-            if !self.drm_frames_ctx.is_null() { av_buffer_unref(&mut self.drm_frames_ctx); }
-            if !self.cuda_device_ctx.is_null() { av_buffer_unref(&mut self.cuda_device_ctx); }
-            if !self.drm_device_ctx.is_null() { av_buffer_unref(&mut self.drm_device_ctx); }
+            if !self.filter_graph.is_null() {
+                avfilter_graph_free(&mut self.filter_graph);
+            }
+            if !self.codec_ctx.is_null() {
+                avcodec_free_context(&mut (self.codec_ctx as *mut _));
+            }
+            if !self.hw_frames_ctx.is_null() {
+                av_buffer_unref(&mut self.hw_frames_ctx);
+            }
+            if !self.drm_frames_ctx.is_null() {
+                av_buffer_unref(&mut self.drm_frames_ctx);
+            }
+            if !self.cuda_device_ctx.is_null() {
+                av_buffer_unref(&mut self.cuda_device_ctx);
+            }
+            if !self.drm_device_ctx.is_null() {
+                av_buffer_unref(&mut self.drm_device_ctx);
+            }
         }
     }
 }
@@ -470,7 +529,10 @@ impl VideoEncoder for NvencEncoder {
             (*codec_ctx).height = h;
             (*codec_ctx).pix_fmt = AVPixelFormat::AV_PIX_FMT_CUDA;
             (*codec_ctx).time_base = AVRational { num: 1, den: 1000 };
-            (*codec_ctx).framerate = AVRational { num: self.fps as i32, den: 1 };
+            (*codec_ctx).framerate = AVRational {
+                num: self.fps as i32,
+                den: 1,
+            };
             (*codec_ctx).gop_size = (self.fps * 2.0) as i32;
             (*codec_ctx).max_b_frames = 0;
             (*codec_ctx).bit_rate = (self.bitrate_kbps as i64) * 1000;
@@ -506,7 +568,9 @@ impl VideoEncoder for NvencEncoder {
             av_dict_set(&mut opts, c"tune".as_ptr(), c"ll".as_ptr(), 0);
             av_dict_set(&mut opts, c"rc".as_ptr(), c"vbr".as_ptr(), 0);
             let ret = avcodec_open2(codec_ctx, codec, &mut opts);
-            if !opts.is_null() { av_dict_free(&mut opts); }
+            if !opts.is_null() {
+                av_dict_free(&mut opts);
+            }
             if ret < 0 {
                 avcodec_free_context(&mut (codec_ctx as *mut _));
                 av_buffer_unref(&mut hw_frames_ref);
@@ -559,11 +623,18 @@ unsafe fn init_dmabuf_pipeline(
     w: i32,
     h: i32,
     fps: f64,
-) -> Result<(*mut AVBufferRef, *mut AVFilterGraph, *mut AVFilterContext, *mut AVFilterContext)> {
+) -> Result<(
+    *mut AVBufferRef,
+    *mut AVFilterGraph,
+    *mut AVFilterContext,
+    *mut AVFilterContext,
+)> {
     // DRM hw_frames_ctx: no pool (pool_size=0), format metadata only.
     // Incoming frames supply their own AVDRMFrameDescriptor via data[0]/buf[0].
     let drm_frames_ref = av_hwframe_ctx_alloc(drm_device_ctx);
-    if drm_frames_ref.is_null() { bail!("av_hwframe_ctx_alloc (DRM) failed"); }
+    if drm_frames_ref.is_null() {
+        bail!("av_hwframe_ctx_alloc (DRM) failed");
+    }
     {
         let fc = (*drm_frames_ref).data as *mut AVHWFramesContext;
         (*fc).format = AVPixelFormat::AV_PIX_FMT_DRM_PRIME;
@@ -613,7 +684,10 @@ unsafe fn init_dmabuf_pipeline(
     (*params).width = w;
     (*params).height = h;
     (*params).time_base = AVRational { num: 1, den: 1000 };
-    (*params).frame_rate = AVRational { num: fps as i32, den: 1 };
+    (*params).frame_rate = AVRational {
+        num: fps as i32,
+        den: 1,
+    };
     (*params).hw_frames_ctx = av_buffer_ref(drm_frames_ref);
     let ret = av_buffersrc_parameters_set(src_ctx, params);
     av_free(params as *mut c_void);
@@ -684,11 +758,23 @@ unsafe fn init_dmabuf_pipeline(
 
     // Link: src → hwmap → scale → sink
     let ret = avfilter_link(src_ctx, 0, hwmap_ctx, 0);
-    if ret < 0 { avfilter_graph_free(&mut (graph as *mut _)); av_buffer_unref(&mut (drm_frames_ref as *mut _)); bail!("avfilter_link src→hwmap failed: {}", ret); }
+    if ret < 0 {
+        avfilter_graph_free(&mut (graph as *mut _));
+        av_buffer_unref(&mut (drm_frames_ref as *mut _));
+        bail!("avfilter_link src→hwmap failed: {}", ret);
+    }
     let ret = avfilter_link(hwmap_ctx, 0, scale_ctx, 0);
-    if ret < 0 { avfilter_graph_free(&mut (graph as *mut _)); av_buffer_unref(&mut (drm_frames_ref as *mut _)); bail!("avfilter_link hwmap→scale failed: {}", ret); }
+    if ret < 0 {
+        avfilter_graph_free(&mut (graph as *mut _));
+        av_buffer_unref(&mut (drm_frames_ref as *mut _));
+        bail!("avfilter_link hwmap→scale failed: {}", ret);
+    }
     let ret = avfilter_link(scale_ctx, 0, sink_ctx, 0);
-    if ret < 0 { avfilter_graph_free(&mut (graph as *mut _)); av_buffer_unref(&mut (drm_frames_ref as *mut _)); bail!("avfilter_link scale→sink failed: {}", ret); }
+    if ret < 0 {
+        avfilter_graph_free(&mut (graph as *mut _));
+        av_buffer_unref(&mut (drm_frames_ref as *mut _));
+        bail!("avfilter_link scale→sink failed: {}", ret);
+    }
 
     let ret = avfilter_graph_config(graph, std::ptr::null_mut());
     if ret < 0 {

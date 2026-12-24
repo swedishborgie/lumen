@@ -1,49 +1,43 @@
 use std::collections::HashSet;
 use std::fs::File;
 use std::hash::Hash;
-use std::sync::{mpsc::SyncSender, Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{mpsc::SyncSender, Arc, Mutex};
 use std::time::Instant;
 
 use gbm::{BufferObject, Device as RawGbmDevice};
 use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
-        renderer::{
-            damage::OutputDamageTracker,
-            gles::GlesRenderer,
-            pixman::PixmanRenderer,
-        },
+        renderer::{damage::OutputDamageTracker, gles::GlesRenderer, pixman::PixmanRenderer},
     },
     desktop::{PopupManager, Space, Window},
-    input::{
-        pointer::CursorImageStatus,
-        Seat, SeatState,
-    },
+    input::{pointer::CursorImageStatus, Seat, SeatState},
     output::Output,
     reexports::wayland_server::DisplayHandle,
     utils::{Clock, Logical, Monotonic, Point},
     wayland::{
         compositor::CompositorState,
+        cursor_shape::CursorShapeManagerState,
         dmabuf::{DmabufGlobal, DmabufState},
-        fractional_scale::FractionalScaleManagerState,
         foreign_toplevel_list::ForeignToplevelListState,
+        fractional_scale::FractionalScaleManagerState,
         output::OutputManagerState,
         pointer_constraints::PointerConstraintsState,
         pointer_warp::PointerWarpManager,
         presentation::PresentationState,
         relative_pointer::RelativePointerManagerState,
-        cursor_shape::CursorShapeManagerState,
         selection::{
-            data_device::DataDeviceState,
-            primary_selection::PrimarySelectionState,
+            data_device::DataDeviceState, primary_selection::PrimarySelectionState,
             wlr_data_control::DataControlState,
         },
-        shell::{wlr_layer::WlrLayerShellState, xdg::XdgShellState, xdg::decoration::XdgDecorationState},
+        shell::{
+            wlr_layer::WlrLayerShellState, xdg::decoration::XdgDecorationState, xdg::XdgShellState,
+        },
         shm::ShmState,
         single_pixel_buffer::SinglePixelBufferState,
-        virtual_keyboard::VirtualKeyboardManagerState,
         viewporter::ViewporterState,
+        virtual_keyboard::VirtualKeyboardManagerState,
         xdg_activation::XdgActivationState,
     },
 };
@@ -334,13 +328,10 @@ impl<C: Eq + Hash + Clone> CompositorClientTracker<C> {
 
     /// Cancel the grace-period timer (called when a new compositor client appears).
     fn cancel_timer(&self) {
-        if self.timer_active.compare_exchange(
-            true,
-            false,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        )
-        .is_ok()
+        if self
+            .timer_active
+            .compare_exchange(true, false, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
         {
             // We successfully cancelled — the timer thread will notice and exit
             // on its next 100ms check.  Join it when it's ready.
@@ -359,10 +350,7 @@ pub struct ClientState {
 }
 
 impl smithay::reexports::wayland_server::backend::ClientData for ClientState {
-    fn initialized(
-        &self,
-        client_id: smithay::reexports::wayland_server::backend::ClientId,
-    ) {
+    fn initialized(&self, client_id: smithay::reexports::wayland_server::backend::ClientId) {
         tracing::info!("Wayland client connected: {:?}", client_id);
         // If a grace timer is active, a new client connecting might become
         // a compositor client.  We don't cancel the timer here — we wait
@@ -373,7 +361,11 @@ impl smithay::reexports::wayland_server::backend::ClientData for ClientState {
         client_id: smithay::reexports::wayland_server::backend::ClientId,
         reason: smithay::reexports::wayland_server::backend::DisconnectReason,
     ) {
-        tracing::info!("Wayland client disconnected: {:?} reason={:?}", client_id, reason);
+        tracing::info!(
+            "Wayland client disconnected: {:?} reason={:?}",
+            client_id,
+            reason
+        );
         self.tracker.client_disconnected(client_id);
     }
 }
@@ -428,14 +420,23 @@ mod tracker_tests {
         CompositorClientTracker::new(Some(tx), 60_000, Arc::new(AtomicU32::new(launch_pid)))
     }
 
-        #[test]
+    #[test]
     fn descendant_check_walks_process_tree() {
         // `sh -c 'sleep 300 & echo $! > FILE; wait'`: the shell forks a real
         // `sleep` child (so it does NOT exec-optimize away) and blocks on
         // `wait`, keeping the whole tree alive for the duration of the check.
         // The child's pid is written to a unique file (a /proc scan is racy
         // under parallel tests).
-        let pidfile = std::env::temp_dir().join(format!("lumen-desc-{}-{}", std::process::id(), std::thread::current().name().unwrap_or_default().rsplit("::").next().unwrap_or("t")));
+        let pidfile = std::env::temp_dir().join(format!(
+            "lumen-desc-{}-{}",
+            std::process::id(),
+            std::thread::current()
+                .name()
+                .unwrap_or_default()
+                .rsplit("::")
+                .next()
+                .unwrap_or("t")
+        ));
         let pidfile_s = pidfile.to_string_lossy().to_string();
         let mut sh = std::process::Command::new("sh")
             .args(["-c", &format!("sleep 300 & echo $! > {pidfile_s}; wait")])
@@ -480,7 +481,10 @@ mod tracker_tests {
     fn descendant_check_rejects_unrelated_process() {
         let self_pid = std::process::id();
         // pid 1 (init) is an ANCESTOR of us, never a descendant.
-        assert!(!is_descendant_of(1, self_pid), "pid 1 is not our descendant");
+        assert!(
+            !is_descendant_of(1, self_pid),
+            "pid 1 is not our descendant"
+        );
         // A nonexistent pid is not a descendant of anything.
         assert!(
             !is_descendant_of(999_999_999, self_pid),
@@ -508,7 +512,11 @@ mod tracker_tests {
 
         assert!(t.is_launch_client(self_pid));
         assert!(!t.is_launch_client(1));
-        assert_eq!(t.tracked_count(), 1, "only the launch client may be counted");
+        assert_eq!(
+            t.tracked_count(),
+            1,
+            "only the launch client may be counted"
+        );
 
         // Dropping the stray client must not start the grace timer, and
         // dropping the real one must.
@@ -542,7 +550,10 @@ mod tracker_tests {
         assert_eq!(t.tracked_count(), 0);
         // A genuine launch client reconnecting DOES cancel the timer.
         t.client_created_surface(3, Some(self_pid));
-        assert!(!t.grace_timer_active(), "launch client reconnect must cancel the timer");
+        assert!(
+            !t.grace_timer_active(),
+            "launch client reconnect must cancel the timer"
+        );
         t.cancel_timer();
     }
 

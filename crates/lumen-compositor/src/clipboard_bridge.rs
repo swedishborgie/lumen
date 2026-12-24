@@ -219,7 +219,12 @@ impl Dispatch<ZwlrDataControlOfferV1, ()> for BridgeState {
         _: &QueueHandle<Self>,
     ) {
         if let zwlr_data_control_offer_v1::Event::Offer { mime_type } = event {
-            if state.current_offer.as_ref().map(|o| matches!(o, AnyOffer::Zwlr(z) if z.id() == offer.id())).unwrap_or(false) {
+            if state
+                .current_offer
+                .as_ref()
+                .map(|o| matches!(o, AnyOffer::Zwlr(z) if z.id() == offer.id()))
+                .unwrap_or(false)
+            {
                 state.offer_mime_types.push(mime_type);
             }
         }
@@ -227,7 +232,10 @@ impl Dispatch<ZwlrDataControlOfferV1, ()> for BridgeState {
 }
 
 impl Dispatch<ZwlrDataControlDeviceV1, ()> for BridgeState {
-    fn event_created_child(opcode: u16, qhandle: &QueueHandle<Self>) -> std::sync::Arc<dyn wayland_client::backend::ObjectData> {
+    fn event_created_child(
+        opcode: u16,
+        qhandle: &QueueHandle<Self>,
+    ) -> std::sync::Arc<dyn wayland_client::backend::ObjectData> {
         if opcode == 0 {
             qhandle.make_data::<ZwlrDataControlOfferV1, _>(())
         } else {
@@ -262,17 +270,30 @@ fn handle_device_event_zwlr(state: &mut BridgeState, event: zwlr_data_control_de
             state.current_offer = Some(AnyOffer::Zwlr(id));
         }
         zwlr_data_control_device_v1::Event::Selection { id } => {
-            let matches = id.as_ref().map(|o| {
-                state.current_offer.as_ref().map(|c| c.matches(&AnyOffer::Zwlr(o.clone()))).unwrap_or(false)
-            }).unwrap_or(false);
-            tracing::debug!("clipboard_bridge: [zwlr] Selection {:?} (matches current: {})", id, matches);
+            let matches = id
+                .as_ref()
+                .map(|o| {
+                    state
+                        .current_offer
+                        .as_ref()
+                        .map(|c| c.matches(&AnyOffer::Zwlr(o.clone())))
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false);
+            tracing::debug!(
+                "clipboard_bridge: [zwlr] Selection {:?} (matches current: {})",
+                id,
+                matches
+            );
             handle_selection(state, id.map(AnyOffer::Zwlr));
         }
         zwlr_data_control_device_v1::Event::Finished => {
             tracing::debug!("clipboard_bridge: [zwlr] data_control_device finished");
         }
         _ => {
-            tracing::debug!("clipboard_bridge: [zwlr] unhandled device event (likely primary_selection)");
+            tracing::debug!(
+                "clipboard_bridge: [zwlr] unhandled device event (likely primary_selection)"
+            );
         }
     }
 }
@@ -310,7 +331,12 @@ impl Dispatch<ExtDataControlOfferV1, ()> for BridgeState {
         _: &QueueHandle<Self>,
     ) {
         if let ext_data_control_offer_v1::Event::Offer { mime_type } = event {
-            if state.current_offer.as_ref().map(|o| matches!(o, AnyOffer::Ext(e) if e.id() == offer.id())).unwrap_or(false) {
+            if state
+                .current_offer
+                .as_ref()
+                .map(|o| matches!(o, AnyOffer::Ext(e) if e.id() == offer.id()))
+                .unwrap_or(false)
+            {
                 state.offer_mime_types.push(mime_type);
             }
         }
@@ -318,7 +344,10 @@ impl Dispatch<ExtDataControlOfferV1, ()> for BridgeState {
 }
 
 impl Dispatch<ExtDataControlDeviceV1, ()> for BridgeState {
-    fn event_created_child(opcode: u16, qhandle: &QueueHandle<Self>) -> std::sync::Arc<dyn wayland_client::backend::ObjectData> {
+    fn event_created_child(
+        opcode: u16,
+        qhandle: &QueueHandle<Self>,
+    ) -> std::sync::Arc<dyn wayland_client::backend::ObjectData> {
         // Opcode 0 = data_offer (creates ExtDataControlOfferV1).
         if opcode == 0 {
             qhandle.make_data::<ExtDataControlOfferV1, _>(())
@@ -354,17 +383,30 @@ fn handle_device_event_ext(state: &mut BridgeState, event: ext_data_control_devi
             state.current_offer = Some(AnyOffer::Ext(id));
         }
         ext_data_control_device_v1::Event::Selection { id } => {
-            let matches = id.as_ref().map(|o| {
-                state.current_offer.as_ref().map(|c| c.matches(&AnyOffer::Ext(o.clone()))).unwrap_or(false)
-            }).unwrap_or(false);
-            tracing::debug!("clipboard_bridge: [ext] Selection {:?} (matches current: {})", id, matches);
+            let matches = id
+                .as_ref()
+                .map(|o| {
+                    state
+                        .current_offer
+                        .as_ref()
+                        .map(|c| c.matches(&AnyOffer::Ext(o.clone())))
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false);
+            tracing::debug!(
+                "clipboard_bridge: [ext] Selection {:?} (matches current: {})",
+                id,
+                matches
+            );
             handle_selection(state, id.map(AnyOffer::Ext));
         }
         ext_data_control_device_v1::Event::Finished => {
             tracing::debug!("clipboard_bridge: [ext] data_control_device finished");
         }
         _ => {
-            tracing::debug!("clipboard_bridge: [ext] unhandled device event (likely primary_selection)");
+            tracing::debug!(
+                "clipboard_bridge: [ext] unhandled device event (likely primary_selection)"
+            );
         }
     }
 }
@@ -394,7 +436,12 @@ impl Dispatch<ExtDataControlSourceV1, ()> for BridgeState {
 
 fn handle_selection(state: &mut BridgeState, offer: Option<AnyOffer>) {
     if let Some(offer_obj) = offer {
-        if state.current_offer.as_ref().map(|o| o.matches(&offer_obj)).unwrap_or(false) {
+        if state
+            .current_offer
+            .as_ref()
+            .map(|o| o.matches(&offer_obj))
+            .unwrap_or(false)
+        {
             let mime_types = std::mem::take(&mut state.offer_mime_types);
             let clipboard_tx = state.clipboard_tx.clone();
             let sent_text = Arc::clone(&state.clipboard_sent_text);
@@ -421,11 +468,7 @@ fn handle_selection(state: &mut BridgeState, offer: Option<AnyOffer>) {
     }
 }
 
-fn handle_source_send(
-    state: &mut BridgeState,
-    mime_type: String,
-    fd: rustix::fd::OwnedFd,
-) {
+fn handle_source_send(state: &mut BridgeState, mime_type: String, fd: rustix::fd::OwnedFd) {
     if let Some(ref text) = state.active_source_text {
         let data = if mime_type.starts_with("text/")
             || mime_type == "UTF8_STRING"
@@ -460,11 +503,23 @@ fn try_read_offer(
     clipboard_tx: broadcast::Sender<ClipboardEvent>,
     sent_text: Arc<Mutex<Option<String>>>,
 ) {
-    let preferred = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"];
-    let mime = match preferred.iter().find(|m| mime_types.contains(&m.to_string())) {
+    let preferred = [
+        "text/plain;charset=utf-8",
+        "text/plain",
+        "UTF8_STRING",
+        "STRING",
+        "TEXT",
+    ];
+    let mime = match preferred
+        .iter()
+        .find(|m| mime_types.contains(&m.to_string()))
+    {
         Some(m) => m.to_string(),
         None => {
-            tracing::debug!("clipboard_bridge: no text MIME in offer ({:?}), skipping", mime_types);
+            tracing::debug!(
+                "clipboard_bridge: no text MIME in offer ({:?}), skipping",
+                mime_types
+            );
             offer.destroy();
             return;
         }
@@ -485,8 +540,15 @@ fn try_read_offer(
 
     std::thread::spawn(move || {
         let mut text = String::new();
-        if std::fs::File::from(read_fd).read_to_string(&mut text).is_ok() && !text.is_empty() {
-            tracing::debug!("clipboard_bridge: received {} bytes from inner compositor", text.len());
+        if std::fs::File::from(read_fd)
+            .read_to_string(&mut text)
+            .is_ok()
+            && !text.is_empty()
+        {
+            tracing::debug!(
+                "clipboard_bridge: received {} bytes from inner compositor",
+                text.len()
+            );
             let mut guard = sent_text.lock().unwrap();
             if guard.as_deref() == Some(text.as_str()) {
                 tracing::debug!("clipboard_bridge: dedup — skipping echo from inner compositor");
@@ -554,43 +616,67 @@ fn probe_has_data_control(path: &std::path::Path) -> Option<Protocol> {
     let conn = match Connection::from_socket(stream) {
         Ok(c) => c,
         Err(e) => {
-            tracing::debug!("clipboard_bridge: probe {:?} — connection setup failed: {e}", path);
+            tracing::debug!(
+                "clipboard_bridge: probe {:?} — connection setup failed: {e}",
+                path
+            );
             return None;
         }
     };
     struct ProbeState;
     impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for ProbeState {
-        fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event,
-            _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+        fn event(
+            _: &mut Self,
+            _: &wl_registry::WlRegistry,
+            _: wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
     }
     let result = registry_queue_init::<ProbeState>(&conn);
     match result {
-        Ok((globals, _)) => {
-            globals.contents().with_list(|list| {
+        Ok((globals, _)) => globals.contents().with_list(|list| {
+            tracing::debug!(
+                "clipboard_bridge: probe {:?} — globals: [{}]",
+                path,
+                list.iter()
+                    .map(|g| format!("{} v{}", g.interface, g.version))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            let has_ext = list
+                .iter()
+                .any(|g| g.interface == "ext_data_control_manager_v1");
+            let has_zwlr = list
+                .iter()
+                .any(|g| g.interface == "zwlr_data_control_manager_v1");
+            if has_ext {
                 tracing::debug!(
-                    "clipboard_bridge: probe {:?} — globals: [{}]",
-                    path,
-                    list.iter()
-                        .map(|g| format!("{} v{}", g.interface, g.version))
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    "clipboard_bridge: probe {:?} — using ext_data_control_manager_v1",
+                    path
                 );
-                let has_ext = list.iter().any(|g| g.interface == "ext_data_control_manager_v1");
-                let has_zwlr = list.iter().any(|g| g.interface == "zwlr_data_control_manager_v1");
-                if has_ext {
-                    tracing::debug!("clipboard_bridge: probe {:?} — using ext_data_control_manager_v1", path);
-                    Some(Protocol::Ext)
-                } else if has_zwlr {
-                    tracing::debug!("clipboard_bridge: probe {:?} — using zwlr_data_control_manager_v1", path);
-                    Some(Protocol::Zwlr)
-                } else {
-                    tracing::debug!("clipboard_bridge: probe {:?} — no data-control protocol found", path);
-                    None
-                }
-            })
-        }
+                Some(Protocol::Ext)
+            } else if has_zwlr {
+                tracing::debug!(
+                    "clipboard_bridge: probe {:?} — using zwlr_data_control_manager_v1",
+                    path
+                );
+                Some(Protocol::Zwlr)
+            } else {
+                tracing::debug!(
+                    "clipboard_bridge: probe {:?} — no data-control protocol found",
+                    path
+                );
+                None
+            }
+        }),
         Err(e) => {
-            tracing::debug!("clipboard_bridge: probe {:?} — registry init failed: {e}", path);
+            tracing::debug!(
+                "clipboard_bridge: probe {:?} — registry init failed: {e}",
+                path
+            );
             None
         }
     }
@@ -625,7 +711,8 @@ pub fn run(
     let auto = inner_display == "auto";
     tracing::info!(
         "clipboard_bridge: starting (inner_display={:?}, auto={})",
-        inner_display, auto
+        inner_display,
+        auto
     );
 
     loop {
@@ -633,7 +720,9 @@ pub fn run(
             match discover_inner_socket(&lumen_socket) {
                 Some(name) => name,
                 None => {
-                    tracing::debug!("clipboard_bridge: no inner compositor found yet, retrying in 2s");
+                    tracing::debug!(
+                        "clipboard_bridge: no inner compositor found yet, retrying in 2s"
+                    );
                     std::thread::sleep(Duration::from_secs(2));
                     continue;
                 }
@@ -648,7 +737,9 @@ pub fn run(
                 break;
             }
             Err(e) => {
-                tracing::warn!("clipboard_bridge: connection error ({target:?}): {e}; retrying in 2s");
+                tracing::warn!(
+                    "clipboard_bridge: connection error ({target:?}): {e}; retrying in 2s"
+                );
                 std::thread::sleep(Duration::from_secs(2));
             }
         }
@@ -681,13 +772,24 @@ fn try_connect_and_run(
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        let has_ext = list.iter().any(|g| g.interface == "ext_data_control_manager_v1");
-        let has_zwlr = list.iter().any(|g| g.interface == "zwlr_data_control_manager_v1");
-        if has_ext { Some(Protocol::Ext) } else if has_zwlr { Some(Protocol::Zwlr) } else { None }
+        let has_ext = list
+            .iter()
+            .any(|g| g.interface == "ext_data_control_manager_v1");
+        let has_zwlr = list
+            .iter()
+            .any(|g| g.interface == "zwlr_data_control_manager_v1");
+        if has_ext {
+            Some(Protocol::Ext)
+        } else if has_zwlr {
+            Some(Protocol::Zwlr)
+        } else {
+            None
+        }
     });
 
     let protocol = protocol.ok_or_else(|| {
-        "neither ext_data_control_manager_v1 nor zwlr_data_control_manager_v1 advertised".to_string()
+        "neither ext_data_control_manager_v1 nor zwlr_data_control_manager_v1 advertised"
+            .to_string()
     })?;
 
     tracing::info!("clipboard_bridge: using protocol {:?}", protocol);
@@ -737,7 +839,10 @@ fn try_connect_and_run(
         // Check for clipboard text to push to the inner compositor.
         match write_rx.try_recv() {
             Ok(text) => {
-                tracing::debug!("clipboard_bridge: advertising {} bytes to inner compositor", text.len());
+                tracing::debug!(
+                    "clipboard_bridge: advertising {} bytes to inner compositor",
+                    text.len()
+                );
 
                 // Replace any existing source.
                 if let Some(old) = state.active_source.take() {
@@ -749,7 +854,10 @@ fn try_connect_and_run(
                 source.offer("text/plain".into());
                 source.offer("UTF8_STRING".into());
 
-                state.device.as_ref().map(|d| d.set_selection(Some(&source)));
+                state
+                    .device
+                    .as_ref()
+                    .map(|d| d.set_selection(Some(&source)));
 
                 // Update dedup guard so we don't echo this back.
                 *clipboard_sent_text.lock().unwrap() = Some(text.clone());
@@ -771,7 +879,10 @@ fn try_connect_and_run(
         let read_guard = queue.prepare_read();
         if let Some(guard) = read_guard {
             let fd = guard.connection_fd();
-            let timeout = rustix::time::Timespec { tv_sec: 0, tv_nsec: 10_000_000 };
+            let timeout = rustix::time::Timespec {
+                tv_sec: 0,
+                tv_nsec: 10_000_000,
+            };
             let mut pollfd = [rustix::event::PollFd::new(
                 &fd,
                 rustix::event::PollFlags::IN,

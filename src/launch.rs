@@ -133,7 +133,9 @@ fn group_alive(session_id: u32) -> bool {
         let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
             continue;
         };
-        let Some(after_comm) = stat.rfind(')') else { continue };
+        let Some(after_comm) = stat.rfind(')') else {
+            continue;
+        };
         let fields: Vec<&str> = stat[after_comm + 1..].split_whitespace().collect();
         // Fields after ") ": state(0) ppid(1) pgrp(2) session(3) …
         // A zombie (state 'Z') is already dead — it lingers in /proc only
@@ -177,7 +179,7 @@ mod tests {
         }
     }
 
-        #[test]
+    #[test]
     fn session_spawn_and_kill_takes_down_whole_tree() {
         // Session leader (`sh -c 'sleep 300 & echo $! > FILE; wait'`) plus a
         // background `sleep` it forked.  `wait` keeps the shell alive (so the
@@ -188,7 +190,12 @@ mod tests {
         let pidfile = std::env::temp_dir().join(format!(
             "lumen-sess-{}-{}",
             std::process::id(),
-            std::thread::current().name().unwrap_or_default().rsplit("::").next().unwrap_or("t")
+            std::thread::current()
+                .name()
+                .unwrap_or_default()
+                .rsplit("::")
+                .next()
+                .unwrap_or("t")
         ));
         let pidfile_s = pidfile.to_string_lossy().to_string();
         let mut cmd = Command::new("sh");
@@ -237,7 +244,10 @@ mod tests {
         // Reap the session leader (our direct child) — this also clears the
         // zombie that would otherwise still hold the group alive in /proc.
         let status = child_ref.wait();
-        assert!(status.is_some(), "wait() must return the child's exit status");
+        assert!(
+            status.is_some(),
+            "wait() must return the child's exit status"
+        );
         assert!(child_ref.0.lock().unwrap().is_none());
 
         // The whole session (leader AND the background sleep) must be gone.

@@ -9,12 +9,7 @@ use smithay::{
         allocator::{dmabuf::Dmabuf, gbm::GbmDevice},
         drm::DrmNode,
         egl::{EGLContext, EGLDisplay},
-        renderer::{
-            damage::OutputDamageTracker,
-            gles::GlesRenderer,
-            pixman::PixmanRenderer,
-            Bind,
-        },
+        renderer::{damage::OutputDamageTracker, gles::GlesRenderer, pixman::PixmanRenderer, Bind},
     },
     desktop::{PopupManager, Space},
     input::{keyboard::XkbConfig, SeatState},
@@ -30,27 +25,28 @@ use smithay::{
     utils::{Clock, Transform},
     wayland::{
         compositor::CompositorState,
+        cursor_shape::CursorShapeManagerState,
         dmabuf::{DmabufFeedbackBuilder, DmabufState},
         foreign_toplevel_list::ForeignToplevelListState,
         fractional_scale::FractionalScaleManagerState,
         output::OutputManagerState,
-        cursor_shape::CursorShapeManagerState,
         pointer_constraints::PointerConstraintsState,
         pointer_warp::PointerWarpManager,
         presentation::PresentationState,
+        relative_pointer::RelativePointerManagerState,
         selection::{
-            data_device::DataDeviceState,
-            primary_selection::PrimarySelectionState,
+            data_device::DataDeviceState, primary_selection::PrimarySelectionState,
             wlr_data_control::DataControlState,
         },
-        shell::{wlr_layer::WlrLayerShellState, xdg::XdgShellState, xdg::decoration::XdgDecorationState},
+        shell::{
+            wlr_layer::WlrLayerShellState, xdg::decoration::XdgDecorationState, xdg::XdgShellState,
+        },
         shm::ShmState,
         single_pixel_buffer::SinglePixelBufferState,
         socket::ListeningSocketSource,
-        virtual_keyboard::VirtualKeyboardManagerState,
         viewporter::ViewporterState,
+        virtual_keyboard::VirtualKeyboardManagerState,
         xdg_activation::XdgActivationState,
-        relative_pointer::RelativePointerManagerState,
     },
 };
 use tokio::sync::broadcast;
@@ -58,7 +54,7 @@ use tokio::sync::broadcast;
 use crate::input::InputEvent;
 use crate::render::render_and_capture;
 use crate::state::{AppState, ClientState, CompositorClientTracker, CompositorCommand};
-use crate::types::{CapturedFrame, CompositorConfig, CursorEvent, ClipboardEvent};
+use crate::types::{CapturedFrame, ClipboardEvent, CompositorConfig, CursorEvent};
 
 /// A cheaply-cloneable handle for sending input events into the compositor.
 ///
@@ -105,19 +101,40 @@ impl Compositor {
         let (cursor_tx, _) = broadcast::channel(16);
         let (clipboard_tx, _) = broadcast::channel(16);
         let (cmd_tx, cmd_rx) = smithay::reexports::calloop::channel::channel();
-        Ok(Self { config, frame_tx, cursor_tx, clipboard_tx, cmd_tx, cmd_rx: Some(cmd_rx) })
+        Ok(Self {
+            config,
+            frame_tx,
+            cursor_tx,
+            clipboard_tx,
+            cmd_tx,
+            cmd_rx: Some(cmd_rx),
+        })
     }
 
-    pub fn input_sender(&self) -> InputSender { InputSender(self.cmd_tx.clone()) }
-    pub fn frame_receiver(&self) -> broadcast::Receiver<CapturedFrame> { self.frame_tx.subscribe() }
-    pub fn cursor_receiver(&self) -> broadcast::Receiver<CursorEvent> { self.cursor_tx.subscribe() }
-    pub fn clipboard_receiver(&self) -> broadcast::Receiver<ClipboardEvent> { self.clipboard_tx.subscribe() }
-    pub fn stop(&self) { let _ = self.cmd_tx.send(CompositorCommand::Stop); }
+    pub fn input_sender(&self) -> InputSender {
+        InputSender(self.cmd_tx.clone())
+    }
+    pub fn frame_receiver(&self) -> broadcast::Receiver<CapturedFrame> {
+        self.frame_tx.subscribe()
+    }
+    pub fn cursor_receiver(&self) -> broadcast::Receiver<CursorEvent> {
+        self.cursor_tx.subscribe()
+    }
+    pub fn clipboard_receiver(&self) -> broadcast::Receiver<ClipboardEvent> {
+        self.clipboard_tx.subscribe()
+    }
+    pub fn stop(&self) {
+        let _ = self.cmd_tx.send(CompositorCommand::Stop);
+    }
 
     /// Blocking compositor event loop. Call from a dedicated `std::thread`.
     pub fn run(&mut self) -> Result<()> {
-        tracing::info!("Compositor starting ({}x{} @ {}fps)",
-            self.config.width, self.config.height, self.config.target_fps);
+        tracing::info!(
+            "Compositor starting ({}x{} @ {}fps)",
+            self.config.width,
+            self.config.height,
+            self.config.target_fps
+        );
 
         let cmd_rx = self.cmd_rx.take().context("run() called twice")?;
         let width = self.config.width as i32;
@@ -130,10 +147,10 @@ impl Compositor {
         let peer_count = self.config.peer_count.clone();
         let peer_count_loop = peer_count.clone();
 
-        let mut event_loop = EventLoop::<AppState>::try_new()
-            .context("Failed to create calloop EventLoop")?;
-        let display: Display<AppState> = Display::new()
-            .context("Failed to create Wayland display")?;
+        let mut event_loop =
+            EventLoop::<AppState>::try_new().context("Failed to create calloop EventLoop")?;
+        let display: Display<AppState> =
+            Display::new().context("Failed to create Wayland display")?;
         let dh = display.handle();
 
         // -----------------------------------------------------------------------
@@ -149,28 +166,37 @@ impl Compositor {
 
         if let Some(ref node_path) = dri_node_path {
             tracing::info!("GPU renderer: {}", node_path.display());
-            let file = File::options().read(true).write(true).open(node_path)
+            let file = File::options()
+                .read(true)
+                .write(true)
+                .open(node_path)
                 .with_context(|| format!("Failed to open DRI node {}", node_path.display()))?;
             let file_for_gbm = file.try_clone().context("Failed to clone DRI fd")?;
-            let gbm_alloc = RawGbmDevice::new(file_for_gbm)
-                .context("Failed to create raw GBM device")?;
+            let gbm_alloc =
+                RawGbmDevice::new(file_for_gbm).context("Failed to create raw GBM device")?;
             let gbm = GbmDevice::new(file).context("Failed to create GBM device")?;
             let egl = unsafe { EGLDisplay::new(gbm) }.context("Failed to create EGL display")?;
             let ctx = EGLContext::new(&egl).context("Failed to create EGL context")?;
-            let renderer = unsafe { GlesRenderer::new(ctx) }.context("Failed to init GlesRenderer")?;
+            let renderer =
+                unsafe { GlesRenderer::new(ctx) }.context("Failed to init GlesRenderer")?;
 
             let formats: Vec<_> = Bind::<Dmabuf>::supported_formats(&renderer)
                 .context("Failed to query DMA-BUF formats")?
-                .into_iter().collect();
+                .into_iter()
+                .collect();
             let drm_node = DrmNode::from_path(node_path).context("Failed to create DRM node")?;
-            if let Ok(feedback) = DmabufFeedbackBuilder::new(drm_node.dev_id(), formats.clone()).build() {
-                dmabuf_global = Some(dmabuf_state.create_global_with_default_feedback::<AppState>(&dh, &feedback));
+            if let Ok(feedback) =
+                DmabufFeedbackBuilder::new(drm_node.dev_id(), formats.clone()).build()
+            {
+                dmabuf_global = Some(
+                    dmabuf_state.create_global_with_default_feedback::<AppState>(&dh, &feedback),
+                );
             } else {
                 dmabuf_global = Some(dmabuf_state.create_global::<AppState>(&dh, formats));
             }
-            offscreen_buffers = allocate_offscreen_ring(
-                &gbm_alloc, width.cast_unsigned(), height.cast_unsigned(),
-            ).context("Failed to allocate offscreen ring buffers")?;
+            offscreen_buffers =
+                allocate_offscreen_ring(&gbm_alloc, width.cast_unsigned(), height.cast_unsigned())
+                    .context("Failed to allocate offscreen ring buffers")?;
             gbm_device_raw = Some(gbm_alloc);
             gles_renderer = Some(renderer);
         } else {
@@ -206,29 +232,70 @@ impl Compositor {
         let popups = PopupManager::default();
 
         let mut seat = seat_state.new_wl_seat(&dh, "seat0");
-        seat.add_keyboard(XkbConfig::default(), 200, 25).context("Failed to add keyboard")?;
+        seat.add_keyboard(XkbConfig::default(), 200, 25)
+            .context("Failed to add keyboard")?;
         seat.add_pointer();
 
         let mut state = AppState {
-            compositor_state, fractional_scale_state, viewporter_state, presentation_state,
-            shm_state, single_pixel_buffer, dmabuf_state, dmabuf_global, output_state,
-            seat_state, shell_state, layer_shell_state, space, data_device_state,
-            data_control_state, dh: dh.clone(), seat, virtual_keyboard_state,
-            pointer_warp_state, relative_pointer_state, pointer_constraints_state,
+            compositor_state,
+            fractional_scale_state,
+            viewporter_state,
+            presentation_state,
+            shm_state,
+            single_pixel_buffer,
+            dmabuf_state,
+            dmabuf_global,
+            output_state,
+            seat_state,
+            shell_state,
+            layer_shell_state,
+            space,
+            data_device_state,
+            data_control_state,
+            dh: dh.clone(),
+            seat,
+            virtual_keyboard_state,
+            pointer_warp_state,
+            relative_pointer_state,
+            pointer_constraints_state,
             cursor_shape_state,
-            outputs: Vec::new(), pending_windows: Vec::new(), foreign_toplevel_list,
-            xdg_decoration_state, xdg_activation_state, primary_selection_state, popups,
-            frame_buffer: vec![0u8; usize::try_from(width * height * 4).expect("frame buffer size fits usize")],
-            gles_renderer, pixman_renderer, gbm_device: gbm_device_raw, offscreen_buffers,
+            outputs: Vec::new(),
+            pending_windows: Vec::new(),
+            foreign_toplevel_list,
+            xdg_decoration_state,
+            xdg_activation_state,
+            primary_selection_state,
+            popups,
+            frame_buffer: vec![
+                0u8;
+                usize::try_from(width * height * 4)
+                    .expect("frame buffer size fits usize")
+            ],
+            gles_renderer,
+            pixman_renderer,
+            gbm_device: gbm_device_raw,
+            offscreen_buffers,
             offscreen_index: 0,
             damage_tracker: None,
-            is_capturing: true, width, height, target_fps, frame_tx, cursor_tx, clipboard_tx,
-            frame_counter: 0, clock: Clock::new(), current_cursor_icon: None,
-            clipboard_contents: None, pending_clipboard_mime: None,
+            is_capturing: true,
+            width,
+            height,
+            target_fps,
+            frame_tx,
+            cursor_tx,
+            clipboard_tx,
+            frame_counter: 0,
+            clock: Clock::new(),
+            current_cursor_icon: None,
+            clipboard_contents: None,
+            pending_clipboard_mime: None,
             clipboard_sent_text: Arc::new(std::sync::Mutex::new(None)),
             bridge_write_tx: None,
-            last_log_time: Instant::now(), encoded_frame_count: 0, start_time: Instant::now(),
-            last_frame_tx_at: None, diag_capture_missed: 0,
+            last_log_time: Instant::now(),
+            encoded_frame_count: 0,
+            start_time: Instant::now(),
+            last_frame_tx_at: None,
+            diag_capture_missed: 0,
             use_gpu,
             cursor_pos: smithay::utils::Point::from((0.0, 0.0)),
         };
@@ -248,8 +315,16 @@ impl Compositor {
         );
         #[allow(clippy::cast_possible_truncation)]
         let refresh_mhz = (target_fps * 1000.0).round() as i32;
-        let mode = OutputMode { size: (width, height).into(), refresh: refresh_mhz };
-        output.change_current_state(Some(mode), Some(Transform::Normal), Some(OutputScale::Integer(1)), Some((0, 0).into()));
+        let mode = OutputMode {
+            size: (width, height).into(),
+            refresh: refresh_mhz,
+        };
+        output.change_current_state(
+            Some(mode),
+            Some(Transform::Normal),
+            Some(OutputScale::Integer(1)),
+            Some((0, 0).into()),
+        );
         output.set_preferred(mode);
         state.space.map_output(&output, (0, 0));
         state.outputs.push(output.clone());
@@ -259,7 +334,8 @@ impl Compositor {
         // -----------------------------------------------------------------------
         // Wayland display source (calloop watches the display fd)
         // -----------------------------------------------------------------------
-        event_loop.handle()
+        event_loop
+            .handle()
             .insert_source(
                 Generic::new(display, Interest::READ, Mode::Level),
                 |_, display, state| {
@@ -291,12 +367,10 @@ impl Compositor {
                         name, error = %e,
                         "could not bind requested Wayland socket name; falling back to auto"
                     );
-                    ListeningSocketSource::new_auto()
-                        .context("Failed to create Wayland socket")?
+                    ListeningSocketSource::new_auto().context("Failed to create Wayland socket")?
                 }
             },
-            None => ListeningSocketSource::new_auto()
-                .context("Failed to create Wayland socket")?,
+            None => ListeningSocketSource::new_auto().context("Failed to create Wayland socket")?,
         };
         let socket_name = socket_source.socket_name().to_string_lossy().into_owned();
         tracing::info!("Wayland socket: {}", socket_name);
@@ -314,14 +388,19 @@ impl Compositor {
         );
         let tracker_clone = tracker.clone();
 
-        event_loop.handle()
+        event_loop
+            .handle()
             .insert_source(socket_source, move |client_stream, _, state| {
                 tracing::info!("New Wayland client connected");
                 let client_state = ClientState {
-                    compositor_client_state: smithay::wayland::compositor::CompositorClientState::default(),
+                    compositor_client_state:
+                        smithay::wayland::compositor::CompositorClientState::default(),
                     tracker: tracker_clone.clone(),
                 };
-                if let Err(e) = state.dh.insert_client(client_stream, Arc::new(client_state)) {
+                if let Err(e) = state
+                    .dh
+                    .insert_client(client_stream, Arc::new(client_state))
+                {
                     tracing::error!("Failed to add Wayland client: {:?}", e);
                 }
             })
@@ -335,7 +414,8 @@ impl Compositor {
         // -----------------------------------------------------------------------
         let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_flag2 = stop_flag.clone();
-        event_loop.handle()
+        event_loop
+            .handle()
             .insert_source(cmd_rx, move |event, _, state| {
                 use smithay::reexports::calloop::channel::Event as CalloopEvent;
                 match event {
@@ -386,19 +466,24 @@ impl Compositor {
         // -----------------------------------------------------------------------
         // Frame timer
         // -----------------------------------------------------------------------
-        event_loop.handle()
+        event_loop
+            .handle()
             .insert_source(Timer::immediate(), move |_, _, state| {
                 let t0 = Instant::now();
                 state.space.refresh();
 
                 let elapsed = t0.duration_since(state.last_log_time).as_secs_f64();
                 if elapsed >= 1.0 {
-                    tracing::debug!(fps = state.encoded_frame_count as f64 / elapsed, "compositor fps");
+                    tracing::debug!(
+                        fps = state.encoded_frame_count as f64 / elapsed,
+                        "compositor fps"
+                    );
                     state.encoded_frame_count = 0;
                     state.last_log_time = t0;
                 }
 
-                let has_peers = peer_count.as_ref()
+                let has_peers = peer_count
+                    .as_ref()
                     .map_or(true, |c| c.load(std::sync::atomic::Ordering::Relaxed) > 0);
 
                 if state.is_capturing && has_peers {
@@ -408,7 +493,8 @@ impl Compositor {
                         state.damage_tracker = Some(dt);
                     }
                     // [diag] peer present but nothing captured for a while.
-                    let since_capture = state.last_frame_tx_at
+                    let since_capture = state
+                        .last_frame_tx_at
                         .map_or(std::time::Duration::from_secs(999), |t| t.elapsed());
                     if since_capture > std::time::Duration::from_secs(2) {
                         let n = state.diag_capture_missed.saturating_add(1);
@@ -453,14 +539,16 @@ impl Compositor {
         while !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
             // When no peers are connected, back off to 100 ms so we're not
             // burning CPU on epoll + Wayland bookkeeping 250×/second.
-            let has_peers = peer_count_loop.as_ref()
+            let has_peers = peer_count_loop
+                .as_ref()
                 .map_or(true, |c| c.load(std::sync::atomic::Ordering::Relaxed) > 0);
             let dispatch_timeout = if has_peers {
                 Duration::from_millis(4)
             } else {
                 Duration::from_millis(100)
             };
-            event_loop.dispatch(Some(dispatch_timeout), &mut state)
+            event_loop
+                .dispatch(Some(dispatch_timeout), &mut state)
                 .context("Event loop dispatch error")?;
             state.space.refresh();
             state.popups.cleanup();
@@ -488,7 +576,13 @@ pub(crate) fn apply_resize(state: &mut AppState, w: u32, h: u32) {
         return; // no-op
     }
 
-    tracing::info!("Compositor resizing {}x{} → {}x{}", state.width, state.height, w, h);
+    tracing::info!(
+        "Compositor resizing {}x{} → {}x{}",
+        state.width,
+        state.height,
+        w,
+        h
+    );
 
     state.width = w as i32;
     state.height = h as i32;
@@ -518,7 +612,10 @@ pub(crate) fn apply_resize(state: &mut AppState, w: u32, h: u32) {
     if let Some(output) = state.outputs.first() {
         #[allow(clippy::cast_possible_truncation)]
         let refresh_mhz = (state.target_fps * 1000.0).round() as i32;
-        let new_mode = OutputMode { size: (w as i32, h as i32).into(), refresh: refresh_mhz };
+        let new_mode = OutputMode {
+            size: (w as i32, h as i32).into(),
+            refresh: refresh_mhz,
+        };
         output.change_current_state(
             Some(new_mode),
             Some(smithay::utils::Transform::Normal),
@@ -599,13 +696,11 @@ pub(crate) fn apply_set_target_fps(state: &mut AppState, fps: f64) {
             size: (state.width, state.height).into(),
             refresh: refresh_mhz,
         });
-        let new_mode = OutputMode { size: current_mode.size, refresh: refresh_mhz };
-        output.change_current_state(
-            Some(new_mode),
-            None,
-            None,
-            None,
-        );
+        let new_mode = OutputMode {
+            size: current_mode.size,
+            refresh: refresh_mhz,
+        };
+        output.change_current_state(Some(new_mode), None, None, None);
         output.set_preferred(new_mode);
     }
 }
@@ -629,7 +724,10 @@ pub(crate) fn check_pending_clipboard_read(state: &mut AppState) {
     };
 
     use smithay::wayland::selection::data_device::request_data_device_client_selection;
-    tracing::debug!("check_pending_clipboard_read: requesting mime_type={}", mime_type);
+    tracing::debug!(
+        "check_pending_clipboard_read: requesting mime_type={}",
+        mime_type
+    );
     match request_data_device_client_selection::<AppState>(&state.seat, mime_type, write_fd) {
         Ok(()) => {
             let clipboard_tx = state.clipboard_tx.clone();
@@ -638,7 +736,11 @@ pub(crate) fn check_pending_clipboard_read(state: &mut AppState) {
                 use std::io::Read;
                 let mut text = String::new();
                 // Blocking read: unblocks when the Wayland client writes data and closes its end.
-                if std::fs::File::from(read_fd).read_to_string(&mut text).is_ok() && !text.is_empty() {
+                if std::fs::File::from(read_fd)
+                    .read_to_string(&mut text)
+                    .is_ok()
+                    && !text.is_empty()
+                {
                     tracing::debug!("Clipboard read {} bytes", text.len());
                     // Deduplicate: if the text matches what we last broadcast, this is an echo
                     // (e.g. the browser running inside lumen reflecting our own clipboard_update
@@ -678,16 +780,32 @@ fn allocate_offscreen_ring(
     gbm: &RawGbmDevice<std::fs::File>,
     width: u32,
     height: u32,
-) -> anyhow::Result<Vec<(gbm::BufferObject<()>, smithay::backend::allocator::dmabuf::Dmabuf, u64)>> {
+) -> anyhow::Result<
+    Vec<(
+        gbm::BufferObject<()>,
+        smithay::backend::allocator::dmabuf::Dmabuf,
+        u64,
+    )>,
+> {
     let mut ring = Vec::with_capacity(OFFSCREEN_RING_SIZE);
     for i in 0..OFFSCREEN_RING_SIZE {
         let bo = gbm
-            .create_buffer_object(width, height, GbmFormat::Argb8888, BufferObjectFlags::RENDERING)
+            .create_buffer_object(
+                width,
+                height,
+                GbmFormat::Argb8888,
+                BufferObjectFlags::RENDERING,
+            )
             .with_context(|| format!("Failed to create GBM BO #{i} for offscreen ring"))?;
         let modifier = u64::from(bo.modifier());
         let dmabuf = crate::state::create_dmabuf_from_bo(&bo);
         ring.push((bo, dmabuf, modifier));
     }
-    tracing::debug!("Allocated {} offscreen ring buffers ({}x{})", OFFSCREEN_RING_SIZE, width, height);
+    tracing::debug!(
+        "Allocated {} offscreen ring buffers ({}x{})",
+        OFFSCREEN_RING_SIZE,
+        width,
+        height
+    );
     Ok(ring)
 }

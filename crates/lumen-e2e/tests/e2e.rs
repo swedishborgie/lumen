@@ -19,8 +19,7 @@ use lumen_e2e::{client::connect_and_handshake, metrics_sink::MetricsSink, E2eEve
 
 /// Default signaling URL for a locally running container.
 fn signal_url() -> String {
-    std::env::var("LUMEN_E2E_URL")
-        .unwrap_or_else(|_| "ws://127.0.0.1:8080/ws/signal".into())
+    std::env::var("LUMEN_E2E_URL").unwrap_or_else(|_| "ws://127.0.0.1:8080/ws/signal".into())
 }
 
 /// Container runtime binary used for `exec`/`cp` into the running lumen
@@ -28,8 +27,7 @@ fn signal_url() -> String {
 /// sets this to `docker`. The subcommand syntax (`exec`, `cp`) is compatible
 /// between podman and docker.
 fn container_cmd() -> std::process::Command {
-    let bin =
-        std::env::var("LUMEN_CONTAINER_CMD").unwrap_or_else(|_| "podman".to_string());
+    let bin = std::env::var("LUMEN_CONTAINER_CMD").unwrap_or_else(|_| "podman".to_string());
     std::process::Command::new(bin)
 }
 
@@ -61,11 +59,15 @@ async fn wait_for_server(url: &str, timeout: Duration) -> bool {
 /// handling without ever creating a media session.
 type WsSplit = (
     futures_util::stream::SplitSink<
-        tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
         tokio_tungstenite::tungstenite::Message,
     >,
     futures_util::stream::SplitStream<
-        tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
     >,
 );
 
@@ -84,8 +86,10 @@ async fn send_and_recv_reply(
 ) -> anyhow::Result<serde_json::Value> {
     use futures_util::{SinkExt, StreamExt};
     let (sink, stream) = ws;
-    sink.send(tokio_tungstenite::tungstenite::Message::Text(msg.to_string().into()))
-        .await?;
+    sink.send(tokio_tungstenite::tungstenite::Message::Text(
+        msg.to_string().into(),
+    ))
+    .await?;
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -128,7 +132,8 @@ async fn e2e_signaling_validation() {
         "lumen signaling not reachable at {url}"
     );
 
-    let mut ws = connect_signaling_ws(&url).await
+    let mut ws = connect_signaling_ws(&url)
+        .await
         .unwrap_or_else(|e| panic!("failed to connect signaling WS: {e}"));
 
     // 1. Valid FPS request → settings_applied with the requested fps.
@@ -187,7 +192,9 @@ async fn e2e_signaling_validation() {
     //    invalid resize then a valid settings request that must still be answered.
     for (w, h) in [(0_u32, 720_u32), (1921, 1080), (4098, 1080), (1920, 1081)] {
         let _ = tokio_tungstenite::tungstenite::Message::Text(
-            serde_json::json!({ "type": "resize", "width": w, "height": h }).to_string().into(),
+            serde_json::json!({ "type": "resize", "width": w, "height": h })
+                .to_string()
+                .into(),
         );
         // Fire-and-forget: no reply expected for resize.
     }
@@ -206,7 +213,9 @@ async fn e2e_signaling_validation() {
         "server should survive invalid resizes, got {reply}"
     );
 
-    println!("OK: signaling validation passed (settings, codec error, fps range, resize resilience)");
+    println!(
+        "OK: signaling validation passed (settings, codec error, fps range, resize resilience)"
+    );
 }
 
 #[tokio::test]
@@ -288,13 +297,13 @@ fn ensure_tone_wav(container: &str) {
     // fmt chunk
     wav.extend_from_slice(b"fmt ");
     wav.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
-    wav.extend_from_slice(&1u16.to_le_bytes());  // AudioFormat: PCM
-    wav.extend_from_slice(&1u16.to_le_bytes());  // Channels: mono
+    wav.extend_from_slice(&1u16.to_le_bytes()); // AudioFormat: PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // Channels: mono
     wav.extend_from_slice(&sample_rate.to_le_bytes());
     wav.extend_from_slice(&(sample_rate * 2).to_le_bytes()); // ByteRate
-    wav.extend_from_slice(&2u16.to_le_bytes());  // BlockAlign
+    wav.extend_from_slice(&2u16.to_le_bytes()); // BlockAlign
     wav.extend_from_slice(&16u16.to_le_bytes()); // BitsPerSample
-    // data chunk
+                                                 // data chunk
     wav.extend_from_slice(b"data");
     let dlen = u32::try_from(data_len).expect("data length fits");
     wav.extend_from_slice(&dlen.to_le_bytes());
@@ -312,10 +321,18 @@ fn ensure_tone_wav(container: &str) {
     let tmp = std::env::temp_dir().join("lumen-e2e-tone.wav");
     std::fs::write(&tmp, &wav).expect("write temp tone.wav");
     let cp = container_cmd()
-        .args(["cp", tmp.to_str().unwrap(), &format!("{container}:/tmp/tone.wav")])
+        .args([
+            "cp",
+            tmp.to_str().unwrap(),
+            &format!("{container}:/tmp/tone.wav"),
+        ])
         .output()
         .expect("container cp tone.wav");
-    assert!(cp.status.success(), "failed to copy tone.wav into container: {}", String::from_utf8_lossy(&cp.stderr));
+    assert!(
+        cp.status.success(),
+        "failed to copy tone.wav into container: {}",
+        String::from_utf8_lossy(&cp.stderr)
+    );
     let _ = std::fs::remove_file(&tmp);
 }
 
@@ -363,15 +380,20 @@ async fn e2e_audio_with_source() {
     let play = container_cmd()
         .args([
             "exec",
-            "-e", "XDG_RUNTIME_DIR=/run/user/1000",
+            "-e",
+            "XDG_RUNTIME_DIR=/run/user/1000",
             "-d",
             &container,
-            "pw-play", "/tmp/tone.wav",
+            "pw-play",
+            "/tmp/tone.wav",
         ])
         .output()
         .expect("start pw-play in container");
     if !play.status.success() {
-        eprintln!("WARN: pw-play failed to start (is /tmp/tone.wav present?): {}", String::from_utf8_lossy(&play.stderr));
+        eprintln!(
+            "WARN: pw-play failed to start (is /tmp/tone.wav present?): {}",
+            String::from_utf8_lossy(&play.stderr)
+        );
         // Continue anyway — audio may still flow from other sources.
     }
 
@@ -405,7 +427,9 @@ async fn e2e_audio_with_source() {
 
 /// Helper: connect, wait for connection + data channel + a few decoded frames.
 /// Returns the connection and a baseline frame (or None if no decoder).
-async fn connect_with_decoder(url: &str) -> (lumen_e2e::client::SignalingConnection, Option<Vec<u8>>) {
+async fn connect_with_decoder(
+    url: &str,
+) -> (lumen_e2e::client::SignalingConnection, Option<Vec<u8>>) {
     assert!(
         wait_for_server(url, Duration::from_secs(30)).await,
         "lumen server not reachable at {url}"
@@ -451,7 +475,13 @@ const FIXTURE_EVENTS: &str = "/tmp/lumen-e2e-fixture-events.jsonl";
 /// Truncate the fixture events file so each test starts clean.
 fn fixture_clear_events() {
     let _ = container_cmd()
-        .args(["exec", "lumen-e2e", "sh", "-c", ": > /tmp/lumen-e2e-fixture-events.jsonl"])
+        .args([
+            "exec",
+            "lumen-e2e",
+            "sh",
+            "-c",
+            ": > /tmp/lumen-e2e-fixture-events.jsonl",
+        ])
         .output();
 }
 
@@ -539,20 +569,24 @@ async fn e2e_send_keyboard_input() {
     loop {
         let _ = conn.client.drive();
         events = fixture_read_events();
-        if events.len() >= 10 { break; }
-        assert!(tokio::time::Instant::now() < deadline,
-            "timed out waiting for 10 fixture events (got {})", events.len());
+        if events.len() >= 10 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for 10 fixture events (got {})",
+            events.len()
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
     // Verify we saw key events with the expected scancodes.
-    let key_events: Vec<&serde_json::Value> = events
-        .iter()
-        .filter(|e| e["kind"] == "key")
-        .collect();
+    let key_events: Vec<&serde_json::Value> =
+        events.iter().filter(|e| e["kind"] == "key").collect();
     assert!(
         key_events.len() >= 10,
-        "expected >=10 key events, got {}", key_events.len()
+        "expected >=10 key events, got {}",
+        key_events.len()
     );
 
     // Check that the expected scancodes appear (press events).
@@ -581,7 +615,10 @@ async fn e2e_send_keyboard_input() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    println!("OK: keyboard input delivered {} key events, {changed_frames} frames decoded", key_events.len());
+    println!(
+        "OK: keyboard input delivered {} key events, {changed_frames} frames decoded",
+        key_events.len()
+    );
 }
 
 /// Clipboard round-trip: the fixture advertises a known string as the Wayland
@@ -612,7 +649,10 @@ async fn e2e_clipboard_round_trip() {
     // Send a key press. The fixture sets the clipboard selection on any key
     // press, using that event's serial. Scancode for KeyC (36) per browser KEY_MAP.
     let press = conn.client.send_input(lumen_e2e::input::Event::Keyboard(
-        lumen_e2e::input::KeyboardKey { scancode: 46, state: 1 },
+        lumen_e2e::input::KeyboardKey {
+            scancode: 46,
+            state: 1,
+        },
     ));
     assert!(press, "key press rejected");
 
@@ -642,9 +682,8 @@ async fn e2e_clipboard_round_trip() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    let text = found.unwrap_or_else(|| {
-        panic!("timed out waiting for clipboard_update data-channel message")
-    });
+    let text = found
+        .unwrap_or_else(|| panic!("timed out waiting for clipboard_update data-channel message"));
     assert_eq!(
         text, expected_text,
         "clipboard text mismatch: expected {expected_text:?}, got {text:?}"
@@ -679,10 +718,15 @@ async fn e2e_resize_resilience() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(pre_frames > 0, "no frames before resize — stream not established");
+    assert!(
+        pre_frames > 0,
+        "no frames before resize — stream not established"
+    );
 
     // Send a valid resize (even dimensions, within limits).
-    let sent = conn.send_signal(serde_json::json!({ "type": "resize", "width": 1280, "height": 720 })).await;
+    let sent = conn
+        .send_signal(serde_json::json!({ "type": "resize", "width": 1280, "height": 720 }))
+        .await;
     assert!(sent, "failed to send resize signaling message");
 
     // After the resize the encoder forces a keyframe and the compositor resizes.
@@ -702,7 +746,9 @@ async fn e2e_resize_resilience() {
         "stream did not recover after resize (0 frames in 4s)"
     );
 
-    println!("OK: resize resilience — {pre_frames} frames pre-resize, {post_frames} frames post-resize");
+    println!(
+        "OK: resize resilience — {pre_frames} frames pre-resize, {post_frames} frames post-resize"
+    );
 }
 
 /// Mouse/pointer input delivery via the fixture events back channel.
@@ -733,28 +779,49 @@ async fn e2e_send_mouse_input() {
     // Cell (row=1, col=2) center is roughly at x=1920*(2+0.5)/4=1200, y=1080*(1+0.5)/3=540.
     // Drive between sends to ensure SCTP flushes each event.
     let motion_sent = conn.client.send_input(lumen_e2e::input::Event::Motion(
-        lumen_e2e::input::PointerMotion { x: 1200.0, y: 540.0 },
+        lumen_e2e::input::PointerMotion {
+            x: 1200.0,
+            y: 540.0,
+        },
     ));
     assert!(motion_sent, "motion event rejected");
-    for _ in 0..4 { let _ = conn.client.drive(); tokio::time::sleep(Duration::from_millis(25)).await; }
+    for _ in 0..4 {
+        let _ = conn.client.drive();
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 
     // Click (BTN_LEFT = 272).
     for ev in lumen_e2e::input::click_button(272) {
         let sent = conn.client.send_input(ev);
         assert!(sent, "button event rejected");
-        for _ in 0..4 { let _ = conn.client.drive(); tokio::time::sleep(Duration::from_millis(25)).await; }
+        for _ in 0..4 {
+            let _ = conn.client.drive();
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
     }
 
     // Also type a key to prove the full input chain works after mouse interaction.
     let press = conn.client.send_input(lumen_e2e::input::Event::Keyboard(
-        lumen_e2e::input::KeyboardKey { scancode: 45, state: 1 },
+        lumen_e2e::input::KeyboardKey {
+            scancode: 45,
+            state: 1,
+        },
     ));
     assert!(press, "key press rejected during mouse test");
-    for _ in 0..2 { let _ = conn.client.drive(); tokio::time::sleep(Duration::from_millis(25)).await; }
+    for _ in 0..2 {
+        let _ = conn.client.drive();
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     let release = conn.client.send_input(lumen_e2e::input::Event::Keyboard(
-        lumen_e2e::input::KeyboardKey { scancode: 45, state: 0 },
+        lumen_e2e::input::KeyboardKey {
+            scancode: 45,
+            state: 0,
+        },
     ));
-    for _ in 0..4 { let _ = conn.client.drive(); tokio::time::sleep(Duration::from_millis(25)).await; }
+    for _ in 0..4 {
+        let _ = conn.client.drive();
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     assert!(release, "key release rejected during mouse test");
 
     // Wait for the fixture to log: motion, button press/release, key press/release.
@@ -768,15 +835,24 @@ async fn e2e_send_mouse_input() {
 
     // At minimum verify that some input was received and logged. Motion may not
     // always be logged if it arrives before the surface has committed geometry.
-    assert!(!events.is_empty(), "no fixture events received at all: motion={has_motion} button={has_button} key={has_key}");
+    assert!(
+        !events.is_empty(),
+        "no fixture events received at all: motion={has_motion} button={has_button} key={has_key}"
+    );
 
     // If a button event arrived, verify it was BTN_LEFT (272) pressed.
-    if let Some(btn_event) = events.iter().find(|e| e["kind"] == "button" && e["pressed"] == true) {
+    if let Some(btn_event) = events
+        .iter()
+        .find(|e| e["kind"] == "button" && e["pressed"] == true)
+    {
         assert_eq!(btn_event["button"].as_u64(), Some(272));
     }
 
     // If a key event arrived, verify it was scancode 45 (KeyX) pressed.
-    if let Some(key_event) = events.iter().find(|e| e["kind"] == "key" && e["pressed"] == true) {
+    if let Some(key_event) = events
+        .iter()
+        .find(|e| e["kind"] == "key" && e["pressed"] == true)
+    {
         assert_eq!(key_event["key"].as_u64(), Some(45));
     }
 
@@ -832,7 +908,6 @@ async fn e2e_video_decode_with_ffmpeg() {
     println!("OK: decoded {frames} video frames through ffmpeg");
 }
 
-
 // ---------------------------------------------------------------------------
 // RTT (input → displayed pixel) latency measurement
 // ---------------------------------------------------------------------------
@@ -841,7 +916,14 @@ async fn e2e_video_decode_with_ffmpeg() {
 /// a YUV420p frame. Returns `None` if the frame is too small.
 ///
 /// YUV420p layout: Y plane is the first `width * height` bytes, row-major.
-fn sample_luma_block(frame: &[u8], width: usize, height: usize, cx: usize, cy: usize, radius: usize) -> Option<f64> {
+fn sample_luma_block(
+    frame: &[u8],
+    width: usize,
+    height: usize,
+    cx: usize,
+    cy: usize,
+    radius: usize,
+) -> Option<f64> {
     if frame.len() < width * height || cx >= width || cy >= height {
         return None;
     }
@@ -911,8 +993,8 @@ async fn e2e_measure_input_to_display_rtt() {
     let (cx, cy) = cell_center_px(target_row, target_col, W, H);
 
     // Capture baseline luminance at the target cell.
-    let base_luma = sample_luma_block(&baseline, W, H, cx, cy, 8)
-        .expect("baseline luma at target cell");
+    let base_luma =
+        sample_luma_block(&baseline, W, H, cx, cy, 8).expect("baseline luma at target cell");
 
     // Make sure the cell is currently un-highlighted (baseline state).
     // Inject a pointer motion to highlight it and start the clock.
@@ -962,10 +1044,16 @@ async fn e2e_measure_input_to_display_rtt() {
 
     // Park the pointer on cell A and let everything settle.
     let _ = conn.client.send_input(lumen_e2e::input::Event::Motion(
-        lumen_e2e::input::PointerMotion { x: ax as f64, y: ay as f64 },
+        lumen_e2e::input::PointerMotion {
+            x: ax as f64,
+            y: ay as f64,
+        },
     ));
     tokio::time::sleep(Duration::from_millis(400)).await;
-    for _ in 0..15 { let _ = conn.client.drive(); let _ = conn.client.sink_mut().try_read_decoded_frame(); }
+    for _ in 0..15 {
+        let _ = conn.client.drive();
+        let _ = conn.client.sink_mut().try_read_decoded_frame();
+    }
 
     // Capture references: A highlighted, B unhighlighted (pointer is on A).
     let mut ref_a = None;
@@ -974,13 +1062,20 @@ async fn e2e_measure_input_to_display_rtt() {
     while tokio::time::Instant::now() < rl && (ref_a.is_none() || ref_b.is_none()) {
         let _ = conn.client.drive();
         if let Some(frame) = conn.client.sink_mut().try_read_decoded_frame() {
-            if ref_a.is_none() { ref_a = sample_luma_block(&frame, W, H, ax, ay, 8); }
-            if ref_b.is_none() { ref_b = sample_luma_block(&frame, W, H, bx, by, 8); }
+            if ref_a.is_none() {
+                ref_a = sample_luma_block(&frame, W, H, ax, ay, 8);
+            }
+            if ref_b.is_none() {
+                ref_b = sample_luma_block(&frame, W, H, bx, by, 8);
+            }
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let (Some(ra), Some(rb)) = (ref_a, ref_b) else {
-        println!("OK (partial): only cold-start RTT measured ≈ {:.1} ms", cold_ms.unwrap_or(f64::NAN));
+        println!(
+            "OK (partial): only cold-start RTT measured ≈ {:.1} ms",
+            cold_ms.unwrap_or(f64::NAN)
+        );
         return;
     };
 
@@ -998,12 +1093,18 @@ async fn e2e_measure_input_to_display_rtt() {
         let (nx, ny, reference) = if on_a { (bx, by, rb) } else { (ax, ay, ra) };
 
         // Drain queued frames + settle so we only count fresh ones.
-        for _ in 0..8 { let _ = conn.client.drive(); let _ = conn.client.sink_mut().try_read_decoded_frame(); }
+        for _ in 0..8 {
+            let _ = conn.client.drive();
+            let _ = conn.client.sink_mut().try_read_decoded_frame();
+        }
         tokio::time::sleep(Duration::from_millis(30)).await;
 
         let t = std::time::Instant::now();
         let _ = conn.client.send_input(lumen_e2e::input::Event::Motion(
-            lumen_e2e::input::PointerMotion { x: nx as f64, y: ny as f64 },
+            lumen_e2e::input::PointerMotion {
+                x: nx as f64,
+                y: ny as f64,
+            },
         ));
 
         // Require the change to persist across 2 consecutive frames.
@@ -1016,7 +1117,9 @@ async fn e2e_measure_input_to_display_rtt() {
                 if let Some(luma) = sample_luma_block(&frame, W, H, nx, ny, 8) {
                     if (luma - reference).abs() > THRESHOLD {
                         consecutive += 1;
-                        if consecutive >= 2 { hit = Some(t.elapsed()); }
+                        if consecutive >= 2 {
+                            hit = Some(t.elapsed());
+                        }
                     } else {
                         consecutive = 0;
                     }
@@ -1032,7 +1135,10 @@ async fn e2e_measure_input_to_display_rtt() {
     }
 
     if samples.is_empty() {
-        panic!("no steady-state RTT samples collected (cold-start ≈ {:.1} ms)", cold_ms.unwrap_or(f64::NAN));
+        panic!(
+            "no steady-state RTT samples collected (cold-start ≈ {:.1} ms)",
+            cold_ms.unwrap_or(f64::NAN)
+        );
     }
     samples.sort_by(f64::total_cmp);
     let median = samples[samples.len() / 2];
@@ -1124,7 +1230,11 @@ async fn e2e_measure_continuous_frame_jitter() {
     let p99 = intervals[p99_idx.saturating_sub(1)];
     let min = intervals[0];
     let max = *intervals.last().unwrap_or(&f64::NAN);
-    let variance: f64 = intervals.iter().map(|s| (s - mean) * (s - mean)).sum::<f64>() / n as f64;
+    let variance: f64 = intervals
+        .iter()
+        .map(|s| (s - mean) * (s - mean))
+        .sum::<f64>()
+        / n as f64;
     let stddev = variance.sqrt();
 
     println!(

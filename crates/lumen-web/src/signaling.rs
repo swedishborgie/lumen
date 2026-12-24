@@ -596,3 +596,71 @@ mod tests {
         assert!(serde_json::from_str::<ClientMessage>(json).is_err());
     }
 }
+
+/// Build a minimal [`SignalingState`] for handler tests.
+#[cfg(test)]
+fn test_signaling_state() -> SignalingState {
+    let (input_tx, _input_rx) = mpsc::channel(8);
+    let (resize_tx, _resize_rx) = mpsc::channel(8);
+    let (cap_tx, cap_rx) = tokio::sync::watch::channel(crate::types::ServerCapabilities::default());
+    let (codec_tx_inner, codec_rx) = tokio::sync::watch::channel("h264".to_string());
+    let (fps_tx_inner, fps_rx) = tokio::sync::watch::channel(30.0);
+    SignalingState {
+        sessions: lumen_webrtc::SessionManager::new(lumen_webrtc::SessionConfig::default()),
+        input_tx,
+        keyframe_flag: Arc::new(AtomicBool::new(false)),
+        last_cursor_json: Arc::new(tokio::sync::Mutex::new(None)),
+        last_clipboard_json: Arc::new(tokio::sync::Mutex::new(None)),
+        resize_tx,
+        ice_servers: vec![crate::types::IceServerConfig {
+            urls: "stun:stun.example.com:3478".into(),
+            username: None,
+            credential: None,
+        }],
+        ice_relay_only: false,
+        desktop_viewer: None,
+        spaces: None,
+        https: false,
+        hostname: "testhost".into(),
+        encoder_metrics_rx: None,
+        system_metrics_rx: None,
+        capabilities_rx: cap_rx,
+        codec_tx: Arc::new(codec_tx_inner),
+        fps_tx: Arc::new(fps_tx_inner),
+    }
+}
+
+#[cfg(test)]
+mod handler_tests {
+    use super::*;
+    use axum::response::IntoResponse as _;
+
+    #[tokio::test]
+    async fn config_handler_reports_ice_and_capabilities() {
+        let state = test_signaling_state();
+        let resp = config_handler(axum::extract::State(state)).await;
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_response().into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["hostname"], "testhost");
+        assert_eq!(body["iceTransportPolicy"], "all");
+        assert!(body["iceServers"].is_array());
+        assert_eq!(body["capabilities"]["currentCodec"], "h264");
+        assert!((body["capabilities"]["fps"].as_f64().unwrap() - 30.0).abs() < f64::EPSILON);
+    }
+
+    #[tokio::test]
+    async fn manifest_handler_injects_hostname() {
+        let state = test_signaling_state();
+        let resp = manifest_handler(axum::extract::State(state)).await;
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_body(), 4096).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["name"], "testhost - Lumen");
+        assert_eq!(body["short_name"], "testhost");
+    }
+}

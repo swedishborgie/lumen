@@ -271,6 +271,7 @@ async fn watch_tls_cert(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicBool;
 
     #[test]
     fn auth_mode_name_maps_each_variant() {
@@ -291,5 +292,103 @@ mod tests {
             expected_subject: "user-1".into(),
         };
         assert_eq!(auth_mode_name(&oauth), "oauth2");
+    }
+
+    /// Build a minimal WebServerConfig for router-construction tests.
+    fn test_web_config(auth: AuthConfig) -> WebServerConfig {
+        let (input_tx, _input_rx) = tokio::sync::mpsc::channel(8);
+        let (resize_tx, _resize_rx) = tokio::sync::mpsc::channel(8);
+        let (cap_tx, cap_rx) = tokio::sync::watch::channel(crate::types::ServerCapabilities::default());
+        let (codec_tx_inner, _codec_rx) = tokio::sync::watch::channel("h264".to_string());
+        let (fps_tx_inner, _fps_rx) = tokio::sync::watch::channel(30.0);
+        WebServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            session_manager: lumen_webrtc::SessionManager::new(lumen_webrtc::SessionConfig::default()),
+            input_tx,
+            keyframe_flag: Arc::new(AtomicBool::new(false)),
+            last_cursor_json: Arc::new(tokio::sync::Mutex::new(None)),
+            last_clipboard_json: Arc::new(tokio::sync::Mutex::new(None)),
+            resize_tx,
+            auth,
+            ice_servers: vec![],
+            ice_relay_only: false,
+            desktop_access: None,
+            spaces: None,
+            hostname: "testhost".into(),
+            shutdown_signal: None,
+            encoder_metrics_rx: None,
+            system_metrics_rx: None,
+            tls_cert: None,
+            tls_key: None,
+            capabilities_rx: cap_rx,
+            codec_tx: Arc::new(codec_tx_inner),
+            fps_tx: Arc::new(fps_tx_inner),
+        }
+    }
+
+    #[tokio::test]
+    async fn build_app_none_auth_serves_index() {
+        let server = WebServer::new(test_web_config(AuthConfig::None));
+        let signaling_router = Router::new().route("/api/config", get(|| async { "ok" }));
+        let public_router = Router::new();
+        let app = server.build_app(signaling_router, public_router).await.unwrap();
+
+        use tower::ServiceExt;
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn build_app_bearer_auth_rejects_missing_token() {
+        let server = WebServer::new(test_web_config(AuthConfig::Bearer {
+            token: "secret".into(),
+        }));
+        let signaling_router = Router::new();
+        let public_router = Router::new();
+        let app = server.build_app(signaling_router, public_router).await.unwrap();
+
+        use tower::ServiceExt;
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        // No Authorization header -> 401.
+        assert_eq!(resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn build_app_bearer_auth_accepts_valid_token() {
+        let server = WebServer::new(test_web_config(AuthConfig::Bearer {
+            token: "secret".into(),
+        }));
+        let signaling_router = Router::new();
+        let public_router = Router::new();
+        let app = server.build_app(signaling_router, public_router).await.unwrap();
+
+        use tower::ServiceExt;
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/")
+                    .header(axum::http::header::AUTHORIZATION, "Bearer secret")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
     }
 }

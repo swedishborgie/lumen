@@ -233,3 +233,63 @@ mod tests {
         assert_eq!(lua_string(""), r#""""#);
     }
 }
+
+#[cfg(test)]
+mod monitor_tests {
+    use super::*;
+
+    fn monitor(active_id: i32, special_id: i32) -> Monitor {
+        Monitor {
+            name: "DP-1".into(),
+            active_workspace: WorkspaceRef {
+                id: active_id,
+                name: format!("active{active_id}"),
+            },
+            special_workspace: WorkspaceRef {
+                id: special_id,
+                name: format!("special{special_id}"),
+            },
+        }
+    }
+
+    #[test]
+    fn visible_returns_active_when_no_special() {
+        let m = monitor(2, 0);
+        assert_eq!(m.visible(), 2);
+    }
+
+    #[test]
+    fn visible_prefers_special_workspace() {
+        // Hyprland reports the special workspace id when one is open.
+        let m = monitor(2, 99);
+        assert_eq!(m.visible(), 99);
+    }
+
+    #[test]
+    fn visible_zero_special_is_not_special() {
+        // id 0 means "no special workspace open".
+        let m = monitor(5, 0);
+        assert_eq!(m.visible(), 5);
+    }
+
+    #[test]
+    fn monitor_deserializes_from_hyprland_json() {
+        let json = r#"{
+            "name": "HDMI-A-1",
+            "activeWorkspace": { "id": 1, "name": "web" },
+            "specialWorkspace": { "id": 0, "name": "" }
+        }"#;
+        let m: Monitor = serde_json::from_str(json).unwrap();
+        assert_eq!(m.name, "HDMI-A-1");
+        assert_eq!(m.visible(), 1);
+    }
+
+    #[test]
+    fn hypr_workspace_deserializes() {
+        let json = r#"{ "id": 3, "name": "game", "monitor": "DP-1", "windows": 2 }"#;
+        let w: HyprWorkspace = serde_json::from_str(json).unwrap();
+        assert_eq!(w.id, 3);
+        assert_eq!(w.name, "game");
+        assert_eq!(w.windows, 2);
+    }
+}

@@ -195,7 +195,7 @@ pub fn inject_input(state: &mut AppState, event: InputEvent) {
             v120_x,
             v120_y,
         } => {
-            inject_pointer_axis(state, time, x, y, source, v120_x, v120_y);
+            inject_pointer_axis(state, time, x, y, source.as_deref(), v120_x, v120_y);
         }
         // ClipboardWrite is handled at the orchestration layer (main.rs) before
         // reaching inject_input; this arm is a safety fallback.
@@ -383,13 +383,13 @@ fn inject_pointer_axis(
     time: InputTime,
     x: f64,
     y: f64,
-    source: Option<String>,
+    source: Option<&str>,
     v120_x: Option<i32>,
     v120_y: Option<i32>,
 ) {
     let pointer = state.seat.get_pointer().unwrap();
 
-    let axis_src = match source.as_deref() {
+    let axis_src = match source {
         Some("wheel") => Some(AxisSource::Wheel),
         Some("continuous") => Some(AxisSource::Continuous),
         Some("finger") => Some(AxisSource::Finger),

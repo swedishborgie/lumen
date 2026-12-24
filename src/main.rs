@@ -82,7 +82,7 @@ async fn main() -> Result<()> {
     let supported_codecs: Vec<String> = if effective_dri_node.is_some() {
         lumen_encode::probe_supported_vaapi_codecs(&probe_config)
             .iter()
-            .map(|c| c.to_string())
+            .map(std::string::ToString::to_string)
             .collect()
     } else {
         vec!["h264".to_string()]
@@ -298,20 +298,20 @@ async fn main() -> Result<()> {
             spaces: None,
         }
     };
-    tasks::spawn_encoder(
-        encoder_config,
-        desktop.frames,
-        encoded_tx.clone(),
-        keyframe_flag.clone(),
+    tasks::spawn_encoder(tasks::EncoderTask {
+        config: encoder_config,
+        frame_rx: desktop.frames,
+        encoded_tx: encoded_tx.clone(),
+        keyframe_flag: keyframe_flag.clone(),
         enc_resize_rx,
         peer_count,
-        Some(encoder_metrics_tx),
-        codec_rx.clone(),
-        fps_rx.clone(),
-        mirror,
-    );
+        metrics_tx: Some(encoder_metrics_tx),
+        codec_rx: codec_rx.clone(),
+        fps_rx: fps_rx.clone(),
+        follow_capture_size: mirror,
+    });
     tasks::spawn_capabilities_updater(codec_rx, fps_rx, capabilities_tx);
-    tasks::spawn_video_fanout(encoded_tx, session_manager.clone());
+    tasks::spawn_video_fanout(&encoded_tx, session_manager.clone());
     let system_metrics_rx = tasks::spawn_system_monitor();
 
     // ── Web server ────────────────────────────────────────────────────────────

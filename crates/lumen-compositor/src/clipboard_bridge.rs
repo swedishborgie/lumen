@@ -309,7 +309,7 @@ impl Dispatch<ZwlrDataControlSourceV1, ()> for BridgeState {
     ) {
         match event {
             zwlr_data_control_source_v1::Event::Send { mime_type, fd } => {
-                handle_source_send(state, mime_type, fd);
+                handle_source_send(state, &mime_type, fd);
             }
             zwlr_data_control_source_v1::Event::Cancelled => {
                 handle_source_cancelled(state);
@@ -422,7 +422,7 @@ impl Dispatch<ExtDataControlSourceV1, ()> for BridgeState {
     ) {
         match event {
             ext_data_control_source_v1::Event::Send { mime_type, fd } => {
-                handle_source_send(state, mime_type, fd);
+                handle_source_send(state, &mime_type, fd);
             }
             ext_data_control_source_v1::Event::Cancelled => {
                 handle_source_cancelled(state);
@@ -445,7 +445,7 @@ fn handle_selection(state: &mut BridgeState, offer: Option<AnyOffer>) {
             let mime_types = std::mem::take(&mut state.offer_mime_types);
             let clipboard_tx = state.clipboard_tx.clone();
             let sent_text = Arc::clone(&state.clipboard_sent_text);
-            try_read_offer(offer_obj, mime_types, clipboard_tx, sent_text);
+            try_read_offer(offer_obj, &mime_types, clipboard_tx, sent_text);
             state.current_offer = None;
         } else {
             tracing::warn!(
@@ -468,7 +468,7 @@ fn handle_selection(state: &mut BridgeState, offer: Option<AnyOffer>) {
     }
 }
 
-fn handle_source_send(state: &mut BridgeState, mime_type: String, fd: rustix::fd::OwnedFd) {
+fn handle_source_send(state: &mut BridgeState, mime_type: &str, fd: rustix::fd::OwnedFd) {
     if let Some(ref text) = state.active_source_text {
         let data = if mime_type.starts_with("text/")
             || mime_type == "UTF8_STRING"
@@ -499,7 +499,7 @@ fn handle_source_cancelled(state: &mut BridgeState) {
 /// Spawn a thread to read clipboard text from the offer's pipe and broadcast it.
 fn try_read_offer(
     offer: AnyOffer,
-    mime_types: Vec<String>,
+    mime_types: &[String],
     clipboard_tx: broadcast::Sender<ClipboardEvent>,
     sent_text: Arc<Mutex<Option<String>>>,
 ) {
@@ -696,10 +696,10 @@ fn probe_has_data_control(path: &std::path::Path) -> Option<Protocol> {
 /// - Text received on `write_rx` is pushed to the inner compositor as a new selection.
 /// - Retries the connection on failure, waiting briefly between attempts.
 pub fn run(
-    inner_display: String,
-    clipboard_tx: broadcast::Sender<ClipboardEvent>,
-    clipboard_sent_text: Arc<Mutex<Option<String>>>,
-    write_rx: Receiver<String>,
+    inner_display: &str,
+    clipboard_tx: &broadcast::Sender<ClipboardEvent>,
+    clipboard_sent_text: &Arc<Mutex<Option<String>>>,
+    write_rx: &Receiver<String>,
 ) {
     if inner_display.is_empty() {
         tracing::debug!("clipboard_bridge: disabled (inner_display is empty)");
@@ -728,10 +728,10 @@ pub fn run(
                 }
             }
         } else {
-            inner_display.clone()
+            inner_display.to_string()
         };
 
-        match try_connect_and_run(&target, &clipboard_tx, &clipboard_sent_text, &write_rx) {
+        match try_connect_and_run(&target, clipboard_tx, clipboard_sent_text, write_rx) {
             Ok(()) => {
                 tracing::info!("clipboard_bridge: inner compositor disconnected, stopping");
                 break;
@@ -854,10 +854,9 @@ fn try_connect_and_run(
                 source.offer("text/plain".into());
                 source.offer("UTF8_STRING".into());
 
-                state
-                    .device
-                    .as_ref()
-                    .map(|d| d.set_selection(Some(&source)));
+                if let Some(d) = state.device.as_ref() {
+                    d.set_selection(Some(&source));
+                }
 
                 // Update dedup guard so we don't echo this back.
                 *clipboard_sent_text.lock().unwrap() = Some(text.clone());

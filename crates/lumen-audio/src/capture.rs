@@ -126,18 +126,17 @@ impl AudioCapture {
 
             // Dynamic bitrate update.
             let current_bitrate = self.bitrate.load(Ordering::Relaxed);
-            if current_bitrate != last_bitrate {
-                if encoder
+            if current_bitrate != last_bitrate
+                && encoder
                     .set_bitrate(opus::Bitrate::Bits(current_bitrate))
                     .is_ok()
-                {
-                    tracing::debug!(
-                        "Opus bitrate updated: {} → {} bps",
-                        last_bitrate,
-                        current_bitrate
-                    );
-                    last_bitrate = current_bitrate;
-                }
+            {
+                tracing::debug!(
+                    "Opus bitrate updated: {} → {} bps",
+                    last_bitrate,
+                    current_bitrate
+                );
+                last_bitrate = current_bitrate;
             }
 
             let current_peers = self

@@ -7,7 +7,7 @@ use crate::cli::Args;
 fn detect_dri_node() -> Option<PathBuf> {
     let mut nodes: Vec<PathBuf> = std::fs::read_dir("/dev/dri")
         .ok()?
-        .filter_map(|e| e.ok())
+        .filter_map(std::result::Result::ok)
         .map(|e| e.path())
         .filter(|p| {
             p.file_name()
@@ -17,7 +17,7 @@ fn detect_dri_node() -> Option<PathBuf> {
         })
         .collect();
     nodes.sort();
-    if let Some(ref node) = nodes.first() {
+    if let Some(node) = nodes.first() {
         tracing::info!(node = %node.display(), "Auto-detected DRI render node");
     } else {
         tracing::info!("No /dev/dri/renderD* found; using CPU (Pixman) renderer");

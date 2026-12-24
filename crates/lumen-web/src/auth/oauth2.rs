@@ -182,10 +182,10 @@ pub async fn auth_middleware(
     }
 
     // Not authenticated: begin authorization code flow.
-    redirect_to_provider(oidc)
+    redirect_to_provider(&oidc)
 }
 
-fn redirect_to_provider(oidc: Arc<OidcState>) -> Response {
+fn redirect_to_provider(oidc: &OidcState) -> Response {
     let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
     let (auth_url, csrf_token, nonce) = oidc
         .client

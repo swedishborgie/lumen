@@ -253,11 +253,11 @@ impl<C: Eq + Hash + Clone> CompositorClientTracker<C> {
     /// Called when a client disconnects.
     /// If the client was tracked, decrements the count.  When the count
     /// reaches zero, starts the grace-period timer.
-    pub fn client_disconnected(&self, client_id: C) {
+    pub fn client_disconnected(&self, client_id: impl Into<C>) {
         // Only clients that were actually counted can start the grace timer;
         // everything else was ignored in `client_created_surface`.
         let mut tracked = self.tracked.lock().unwrap();
-        if tracked.remove(&client_id) {
+        if tracked.remove(&client_id.into()) {
             let prev = self.count.fetch_sub(1, Ordering::Relaxed);
             assert!(prev > 0, "compositor client count underflow");
             if prev == 1 {
@@ -406,6 +406,26 @@ pub fn read_ppid(pid: u32) -> Option<u32> {
     fields.get(1)?.parse().ok()
 }
 
+/// Build a `Dmabuf` from a GBM buffer object.
+pub(crate) fn create_dmabuf_from_bo(bo: &BufferObject<()>) -> Dmabuf {
+    use smithay::backend::allocator::{dmabuf::DmabufFlags, Fourcc, Modifier};
+
+    let fd = bo.fd().expect("Failed to get GBM BO fd");
+    let width = bo.width() as i32;
+    let height = bo.height() as i32;
+    let stride = bo.stride();
+    let modifier = Modifier::from(u64::from(bo.modifier()));
+
+    let mut builder = Dmabuf::builder(
+        (width, height),
+        Fourcc::Argb8888,
+        modifier,
+        DmabufFlags::empty(),
+    );
+    builder.add_plane(fd, 0, stride);
+    builder.build().expect("Failed to build dmabuf")
+}
+
 #[cfg(test)]
 mod tracker_tests {
     use super::*;
@@ -520,9 +540,9 @@ mod tracker_tests {
 
         // Dropping the stray client must not start the grace timer, and
         // dropping the real one must.
-        t.client_disconnected(2);
+        t.client_disconnected(2u32);
         assert!(!t.grace_timer_active());
-        t.client_disconnected(1);
+        t.client_disconnected(1u32);
         assert!(
             t.grace_timer_active(),
             "losing the last launch client must arm the grace timer"
@@ -539,7 +559,7 @@ mod tracker_tests {
         let self_pid = std::process::id();
         let t = tracker(self_pid);
         t.client_created_surface(1, Some(self_pid));
-        t.client_disconnected(1);
+        t.client_disconnected(1u32);
         assert!(t.grace_timer_active());
         // Stray kwin from the leaked session reconnects and makes a surface.
         t.client_created_surface(2, Some(1));
@@ -563,36 +583,16 @@ mod tracker_tests {
         let t = tracker(self_pid);
         t.client_created_surface(10, Some(self_pid));
         t.client_created_surface(11, Some(self_pid));
-        t.client_disconnected(10);
+        t.client_disconnected(10u32);
         assert!(
             !t.grace_timer_active(),
             "timer only arms when the LAST launch client is lost"
         );
-        t.client_disconnected(11);
+        t.client_disconnected(11u32);
         assert!(t.grace_timer_active());
         // A new launch client (kwin respawned by its wrapper) cancels it.
         t.client_created_surface(12, Some(self_pid));
         assert!(!t.grace_timer_active());
         t.cancel_timer();
     }
-}
-
-/// Build a `Dmabuf` from a GBM buffer object.
-pub(crate) fn create_dmabuf_from_bo(bo: &BufferObject<()>) -> Dmabuf {
-    use smithay::backend::allocator::{dmabuf::DmabufFlags, Fourcc, Modifier};
-
-    let fd = bo.fd().expect("Failed to get GBM BO fd");
-    let width = bo.width() as i32;
-    let height = bo.height() as i32;
-    let stride = bo.stride();
-    let modifier = Modifier::from(u64::from(bo.modifier()));
-
-    let mut builder = Dmabuf::builder(
-        (width, height),
-        Fourcc::Argb8888,
-        modifier,
-        DmabufFlags::empty(),
-    );
-    builder.add_plane(fd, 0, stride);
-    builder.build().expect("Failed to build dmabuf")
 }

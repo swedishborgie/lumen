@@ -382,7 +382,7 @@ mod manager_tests {
         mgr.handle_event(GamepadEvent::Connected {
             index: 0,
             name: "Unknown Controller".into(),
-            mapping: "".into(),
+            mapping: String::new(),
             buttons: None,
             axes: None,
         });

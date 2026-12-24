@@ -237,7 +237,11 @@ impl GamepadDevice {
                 EventSummary::UInput(ev, UInputCode::UI_FF_ERASE, ..) => {
                     match self.device.process_ff_erase(ev) {
                         Ok(erase) => {
-                            let id = erase.effect_id() as u16;
+                            // Effect ids are allocated from a u16 BTreeSet, so the
+                            // kernel's i32 id always fits; try_from keeps the cast honest.
+                            let Ok(id) = u16::try_from(erase.effect_id()) else {
+                                continue;
+                            };
                             self.effects.remove(&id);
                             self.free_ids.insert(id);
                             trace!("gamepad FF: erase effect id={id}");

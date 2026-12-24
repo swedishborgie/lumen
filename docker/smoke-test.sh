@@ -19,6 +19,7 @@
 # Environment:
 #   CONTAINER_CMD   container runtime (default: podman; CI sets docker)
 #   SKIP_BUILD=1    reuse already-built images instead of rebuilding
+#                    (the shared lumen-builder:latest image is built once and
 # =============================================================================
 set -euo pipefail
 
@@ -68,17 +69,40 @@ wait_proc() {
     return 1
 }
 
-# Each variant Dockerfile is self-contained (inline planner+builder stages), so
-# there is no separate builder-image build step. cargo-chef layers are shared
-# across variants via the container runtime's build cache.
+# The Rust compile lives in docker/Dockerfile.builder (shared by all variants);
+# build it once, then each variant runtime image copies binaries out of it via a
+# named build context (`lumen-builder=docker-image://lumen-builder:latest`).
+# Requires BuildKit (docker buildx or podman >= 4 with BUILDAH_FORMAT/docker).
+ensure_builder() {
+    if ! "$CONTAINER_CMD" image exists lumen-builder:latest 2>/dev/null \
+        && ! "$CONTAINER_CMD" images -q lumen-builder:latest 2>/dev/null | grep -q .; then
+        log "building shared builder image (lumen-builder:latest)"
+        DOCKER_BUILDKIT=1 "$CONTAINER_CMD" build -q \
+            --target builder \
+            -f docker/Dockerfile.builder \
+            -t lumen-builder:latest . \
+            || { fail "shared builder image build"; return 1; }
+    fi
+    return 0
+}
+
+# Build a variant runtime image on top of the shared builder.
+build_variant() {
+    local variant="$1"
+    DOCKER_BUILDKIT=1 "$CONTAINER_CMD" build -q \
+        --build-context "lumen-builder=docker-image://lumen-builder:latest" \
+        -f "docker/Dockerfile.${variant}" \
+        -t "lumen:${variant}" . \
+        || { fail "${variant} image build"; return 1; }
+}
 
 # ── labwc ──────────────────────────────────────────────────────────────────────
 smoke_labwc() {
     local name="lumen-smoke-labwc"
     log "labwc variant"
     if [ "${SKIP_BUILD:-0}" != "1" ]; then
-        "$CONTAINER_CMD" build -q -f docker/Dockerfile.labwc -t lumen:labwc . \
-            || { fail "labwc image build"; return; }
+        ensure_builder || return
+        build_variant labwc || return
     fi
     cleanup "$name"
     "$CONTAINER_CMD" run -d --name "$name" --network host lumen:labwc >/dev/null
@@ -92,8 +116,8 @@ smoke_kde() {
     local name="lumen-smoke-kde"
     log "KDE Plasma variant"
     if [ "${SKIP_BUILD:-0}" != "1" ]; then
-        "$CONTAINER_CMD" build -q -f docker/Dockerfile.kde -t lumen:kde . \
-            || { fail "kde image build"; return; }
+        ensure_builder || return
+        build_variant kde || return
     fi
     cleanup "$name"
     "$CONTAINER_CMD" run -d --name "$name" --network host lumen:kde >/dev/null
@@ -113,8 +137,8 @@ smoke_hyprland() {
     local name="lumen-smoke-hyprland"
     log "Hyprland variant"
     if [ "${SKIP_BUILD:-0}" != "1" ]; then
-        "$CONTAINER_CMD" build -q -f docker/Dockerfile.hyprland -t lumen:hyprland . \
-            || { fail "hyprland image build"; return; }
+        ensure_builder || return
+        build_variant hyprland || return
     fi
 
     # Headless detection: no host Wayland session means we can only do a static check.

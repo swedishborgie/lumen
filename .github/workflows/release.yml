@@ -40,24 +40,36 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Each variant Dockerfile is self-contained (inline planner+builder
-      # stages) and takes LUMEN_VERSION as a build arg; cargo-chef keeps the
-      # long-lived dependency layer cached across runs. The GHA cache scopes
-      # match ci.yml, so release builds reuse the layers CI already warmed
-      # instead of doing a cold full compile on every tag.
+      # Build the shared builder image once (planner + cargo-chef deps + app);
+      # both variant runtimes COPY their binaries out of it via a named build
+      # context, so the Rust compile happens exactly once per release. The GHA
+      # cache scope matches ci.yml, so releases reuse the layers CI already
+      # warmed instead of doing a cold full compile on every tag.
+      - name: Build shared builder image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.builder
+          target: builder
+          push: false
+          load: true
+          tags: lumen-builder:latest
+          build-args: |
+            LUMEN_VERSION=${{ steps.version.outputs.VERSION }}
+          cache-from: type=gha,scope=lumen-docker-builder
+          cache-to: type=gha,scope=lumen-docker-builder,mode=max
+
       - name: Build and push (labwc)
         uses: docker/build-push-action@v6
         with:
           context: .
           file: docker/Dockerfile.labwc
           push: true
-          build-args: |
-            LUMEN_VERSION=${{ steps.version.outputs.VERSION }}
           tags: |
             ghcr.io/swedishborgie/lumen:${{ steps.version.outputs.VERSION }}-labwc
             ghcr.io/swedishborgie/lumen:latest-labwc
-          cache-from: type=gha,scope=lumen-docker-labwc
-          cache-to: type=gha,scope=lumen-docker-labwc,mode=max
+          build-contexts: |
+            lumen-builder=docker-image://lumen-builder:latest
 
       - name: Build and push (kde)
         uses: docker/build-push-action@v6
@@ -65,15 +77,13 @@ jobs:
           context: .
           file: docker/Dockerfile.kde
           push: true
-          build-args: |
-            LUMEN_VERSION=${{ steps.version.outputs.VERSION }}
           tags: |
             ghcr.io/swedishborgie/lumen:${{ steps.version.outputs.VERSION }}
             ghcr.io/swedishborgie/lumen:latest
             ghcr.io/swedishborgie/lumen:${{ steps.version.outputs.VERSION }}-kde
             ghcr.io/swedishborgie/lumen:latest-kde
-          cache-from: type=gha,scope=lumen-docker-kde
-          cache-to: type=gha,scope=lumen-docker-kde,mode=max
+          build-contexts: |
+            lumen-builder=docker-image://lumen-builder:latest
 
   # ─────────────────────────────────────────────────────────────────────────────
   # Build the .deb package and attach it to the GitHub Release.

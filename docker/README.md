@@ -16,22 +16,25 @@ and config differ.
 
 ## Architecture
 
-Each **`Dockerfile.<variant>`** is self-contained: it carries its own inline
-`planner` + `builder` stages (Rust toolchain, `cargo chef prepare`/`cook` to
-cache dependencies from `Cargo.lock`, then compiles `lumen` and
-`lumen-e2e-fixture`) followed by a clean-base runtime stage that installs the
-variant's desktop packages and copies the finished binaries out. So one command
-builds one image:
+The Rust compile is shared: **`Dockerfile.builder`** carries the `planner` +
+`builder` stages (Rust toolchain, `cargo chef prepare`/`cook` to cache
+dependencies from `Cargo.lock`, then compiles `lumen` and `lumen-e2e-fixture`).
+Each **`Dockerfile.<variant>`** is runtime-only: it installs the variant's
+desktop packages on a clean base and copies the finished binaries out of the
+shared builder via a named build context. Build one image per variant with two
+steps (the builder is cached, so only the first pays for the compile):
 
 ```sh
-podman build -f docker/Dockerfile.labwc -t lumen:labwc .
+podman build --target builder -f docker/Dockerfile.builder -t lumen-builder:latest .
+podman build --build-context lumen-builder=docker-image://lumen-builder:latest \
+    -f docker/Dockerfile.labwc -t lumen:labwc .
 ```
 
-The cargo-chef dependency layers are identical across variants, so BuildKit (or
-the CI GHA cache) reuses them between variant builds — the expensive compile
-happens once per `Cargo.lock` change, not once per variant. The runtime stage
-starts from clean Ubuntu/Arch and only copies binaries out, so images stay
-~1–2 GB instead of shipping the whole toolchain.
+`docker/smoke-test.sh` does both steps for you. The cargo-chef dependency layer
+is keyed on `Cargo.lock`, so the expensive compile happens once per lockfile
+change, not once per variant. The runtime stage starts from clean Ubuntu/Arch
+and only copies binaries out, so images stay ~1–2 GB instead of shipping the
+whole toolchain.
 
 This replaces the old monolithic `docker/Dockerfile` + `Dockerfile.packages`.
 

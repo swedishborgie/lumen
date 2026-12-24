@@ -125,7 +125,10 @@ mod tests {
     fn extracts_valid_basic_credentials() {
         let encoded = base64::engine::general_purpose::STANDARD.encode("alice:s3cret");
         let h = headers_with(&format!("Basic {encoded}"));
-        assert_eq!(extract_credentials(&h), Some(("alice".into(), "s3cret".into())));
+        assert_eq!(
+            extract_credentials(&h),
+            Some(("alice".into(), "s3cret".into()))
+        );
     }
 
     #[test]
@@ -133,7 +136,10 @@ mod tests {
         let encoded = base64::engine::general_purpose::STANDARD.encode("alice:a:b:c");
         let h = headers_with(&format!("Basic {encoded}"));
         // split_once splits on the FIRST colon only.
-        assert_eq!(extract_credentials(&h), Some(("alice".into(), "a:b:c".into())));
+        assert_eq!(
+            extract_credentials(&h),
+            Some(("alice".into(), "a:b:c".into()))
+        );
     }
 
     #[test]

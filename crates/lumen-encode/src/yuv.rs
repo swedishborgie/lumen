@@ -86,7 +86,10 @@ mod tests {
     #[test]
     fn chroma_planes_are_quarter_resolution() {
         // 4x2 image → U/V planes are 2x1 each.
-        let px: Vec<u8> = vec![bgra(10, 20, 30); 4 * 2].into_iter().flatten().collect();
+        let px: Vec<u8> = vec![bgra(10, 20, 30); 4 * 2]
+            .into_iter()
+            .flatten()
+            .collect();
         let (y, u, v) = bgra_to_i420(&px, 4, 2);
         assert_eq!(y.len(), 8);
         assert_eq!(u.len(), 2);
@@ -111,7 +114,10 @@ mod tests {
     fn y_values_are_clamped_to_studio_range() {
         // Even with out-of-gamut-ish inputs the clamp holds; here just verify
         // extremes land on the boundary values.
-        let px: Vec<u8> = vec![bgra(255, 255, 0); 2 * 2].into_iter().flatten().collect(); // yellow: high luma
+        let px: Vec<u8> = vec![bgra(255, 255, 0); 2 * 2]
+            .into_iter()
+            .flatten()
+            .collect(); // yellow: high luma
         let (y, _, _) = bgra_to_i420(&px, 2, 2);
         for &yv in &y {
             assert!((16..=235).contains(&yv));

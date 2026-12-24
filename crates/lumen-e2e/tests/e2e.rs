@@ -90,7 +90,9 @@ fn e2e_copy(src: &std::path::Path, dest: &str) -> std::process::Command {
     match e2e_mode() {
         E2eMode::Container => {
             let mut cmd = container_cmd();
-            cmd.arg("cp").arg(src).arg(format!("{}:{dest}", lumen_container()));
+            cmd.arg("cp")
+                .arg(src)
+                .arg(format!("{}:{dest}", lumen_container()));
             cmd
         }
         E2eMode::Direct => {
@@ -388,7 +390,9 @@ fn ensure_tone_wav(_container: &str) {
 
     let tmp = std::env::temp_dir().join("lumen-e2e-tone.wav");
     std::fs::write(&tmp, &wav).expect("write temp tone.wav");
-    let cp = e2e_copy(&tmp, "/tmp/tone.wav").output().expect("cp tone.wav");
+    let cp = e2e_copy(&tmp, "/tmp/tone.wav")
+        .output()
+        .expect("cp tone.wav");
     assert!(
         cp.status.success(),
         "failed to copy tone.wav into lumen environment: {}",
@@ -455,7 +459,9 @@ async fn e2e_audio_with_source() {
             cmd
         }
     };
-    let play = play_cmd.output().expect("start pw-play in lumen environment");
+    let play = play_cmd
+        .output()
+        .expect("start pw-play in lumen environment");
     if !play.status.success() {
         eprintln!(
             "WARN: pw-play failed to start (is /tmp/tone.wav present?): {}",

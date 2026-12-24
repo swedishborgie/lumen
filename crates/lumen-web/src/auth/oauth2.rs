@@ -400,7 +400,12 @@ mod tests {
         // verb change), not a 307.
         assert_eq!(resp.status(), StatusCode::SEE_OTHER);
         assert_eq!(resp.headers().get(header::LOCATION).unwrap(), "/");
-        let cookie = resp.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap();
+        let cookie = resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap();
         assert!(cookie.contains("Max-Age=0"));
     }
 }

@@ -566,7 +566,10 @@ mod tests {
         // `enabled` has no serde default in the enum; provide it explicitly.
         let json = r#"{"type":"metrics_subscription","enabled":true}"#;
         let msg: ClientMessage = serde_json::from_str(json).unwrap();
-        assert!(matches!(msg, ClientMessage::MetricsSubscription { enabled: true }));
+        assert!(matches!(
+            msg,
+            ClientMessage::MetricsSubscription { enabled: true }
+        ));
     }
 
     #[test]
@@ -656,10 +659,9 @@ mod handler_tests {
     async fn manifest_handler_injects_hostname() {
         let state = test_signaling_state();
         let resp = manifest_handler(axum::extract::State(state)).await;
-        let body: serde_json::Value = serde_json::from_slice(
-            &axum::body::to_bytes(resp.into_body(), 4096).await.unwrap(),
-        )
-        .unwrap();
+        let body: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 4096).await.unwrap())
+                .unwrap();
         assert_eq!(body["name"], "testhost - Lumen");
         assert_eq!(body["short_name"], "testhost");
     }

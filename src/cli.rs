@@ -397,8 +397,14 @@ mod tests {
 
     #[test]
     fn log_output_parses_known_values() {
-        assert!(matches!("stderr".parse::<LogOutput>().unwrap(), LogOutput::Stderr));
-        assert!(matches!("journald".parse::<LogOutput>().unwrap(), LogOutput::Journald));
+        assert!(matches!(
+            "stderr".parse::<LogOutput>().unwrap(),
+            LogOutput::Stderr
+        ));
+        assert!(matches!(
+            "journald".parse::<LogOutput>().unwrap(),
+            LogOutput::Journald
+        ));
         match "file:/var/log/lumen.log".parse::<LogOutput>().unwrap() {
             LogOutput::File(p) => assert_eq!(p, PathBuf::from("/var/log/lumen.log")),
             other => panic!("expected File, got {other:?}"),
@@ -410,7 +416,9 @@ mod tests {
         let err = "syslog".parse::<LogOutput>().unwrap_err();
         assert!(err.contains("unknown log output"));
         // Empty file: path is empty but still accepted as a File variant.
-        assert!(matches!("file:".parse::<LogOutput>().unwrap(), LogOutput::File(p) if p.as_os_str().is_empty()));
+        assert!(
+            matches!("file:".parse::<LogOutput>().unwrap(), LogOutput::File(p) if p.as_os_str().is_empty())
+        );
     }
 
     #[test]

@@ -298,12 +298,15 @@ mod tests {
     fn test_web_config(auth: AuthConfig) -> WebServerConfig {
         let (input_tx, _input_rx) = tokio::sync::mpsc::channel(8);
         let (resize_tx, _resize_rx) = tokio::sync::mpsc::channel(8);
-        let (cap_tx, cap_rx) = tokio::sync::watch::channel(crate::types::ServerCapabilities::default());
+        let (cap_tx, cap_rx) =
+            tokio::sync::watch::channel(crate::types::ServerCapabilities::default());
         let (codec_tx_inner, _codec_rx) = tokio::sync::watch::channel("h264".to_string());
         let (fps_tx_inner, _fps_rx) = tokio::sync::watch::channel(30.0);
         WebServerConfig {
             bind_addr: "127.0.0.1:0".parse().unwrap(),
-            session_manager: lumen_webrtc::SessionManager::new(lumen_webrtc::SessionConfig::default()),
+            session_manager: lumen_webrtc::SessionManager::new(
+                lumen_webrtc::SessionConfig::default(),
+            ),
             input_tx,
             keyframe_flag: Arc::new(AtomicBool::new(false)),
             last_cursor_json: Arc::new(tokio::sync::Mutex::new(None)),
@@ -331,7 +334,10 @@ mod tests {
         let server = WebServer::new(test_web_config(AuthConfig::None));
         let signaling_router = Router::new().route("/api/config", get(|| async { "ok" }));
         let public_router = Router::new();
-        let app = server.build_app(signaling_router, public_router).await.unwrap();
+        let app = server
+            .build_app(signaling_router, public_router)
+            .await
+            .unwrap();
 
         use tower::ServiceExt;
         let resp = app
@@ -353,7 +359,10 @@ mod tests {
         }));
         let signaling_router = Router::new();
         let public_router = Router::new();
-        let app = server.build_app(signaling_router, public_router).await.unwrap();
+        let app = server
+            .build_app(signaling_router, public_router)
+            .await
+            .unwrap();
 
         use tower::ServiceExt;
         let resp = app
@@ -376,7 +385,10 @@ mod tests {
         }));
         let signaling_router = Router::new();
         let public_router = Router::new();
-        let app = server.build_app(signaling_router, public_router).await.unwrap();
+        let app = server
+            .build_app(signaling_router, public_router)
+            .await
+            .unwrap();
 
         use tower::ServiceExt;
         let resp = app

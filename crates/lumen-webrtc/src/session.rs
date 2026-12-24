@@ -650,14 +650,22 @@ mod tests {
     #[test]
     fn loopback_source_prefers_loopback_candidate() {
         let candidates = vec![addr("192.168.1.10", 5000), addr("127.0.0.1", 5000)];
-        let result = resolve_local_addr_impl(&candidates, "127.0.0.1".parse().unwrap(), addr("0.0.0.0", 5000));
+        let result = resolve_local_addr_impl(
+            &candidates,
+            "127.0.0.1".parse().unwrap(),
+            addr("0.0.0.0", 5000),
+        );
         assert_eq!(result.ip().to_string(), "127.0.0.1");
     }
 
     #[test]
     fn lan_source_prefers_lan_candidate() {
         let candidates = vec![addr("127.0.0.1", 5000), addr("192.168.1.10", 5000)];
-        let result = resolve_local_addr_impl(&candidates, "192.168.1.20".parse().unwrap(), addr("0.0.0.0", 5000));
+        let result = resolve_local_addr_impl(
+            &candidates,
+            "192.168.1.20".parse().unwrap(),
+            addr("0.0.0.0", 5000),
+        );
         assert_eq!(result.ip().to_string(), "192.168.1.10");
     }
 
@@ -665,13 +673,18 @@ mod tests {
     fn falls_back_to_first_when_no_scope_match() {
         // Only LAN candidates, but source is loopback — no loopback match.
         let candidates = vec![addr("192.168.1.10", 5000)];
-        let result = resolve_local_addr_impl(&candidates, "127.0.0.1".parse().unwrap(), addr("0.0.0.0", 5000));
+        let result = resolve_local_addr_impl(
+            &candidates,
+            "127.0.0.1".parse().unwrap(),
+            addr("0.0.0.0", 5000),
+        );
         assert_eq!(result.ip().to_string(), "192.168.1.10");
     }
 
     #[test]
     fn empty_candidates_falls_back_to_socket_addr() {
-        let result = resolve_local_addr_impl(&[], "127.0.0.1".parse().unwrap(), addr("0.0.0.0", 9999));
+        let result =
+            resolve_local_addr_impl(&[], "127.0.0.1".parse().unwrap(), addr("0.0.0.0", 9999));
         assert_eq!(result.port(), 9999);
     }
 }

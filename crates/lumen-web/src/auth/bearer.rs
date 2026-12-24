@@ -60,7 +60,6 @@ mod tests {
     use super::*;
     use axum::http::{HeaderMap, HeaderValue};
 
-
     /// Drive the middleware through a real router with the expected token
     /// attached as an Extension: protected route returns 200 when auth passes,
     /// otherwise the middleware's challenge response wins.

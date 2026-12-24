@@ -837,8 +837,8 @@ fn read_mem_info() -> (Option<u32>, Option<u32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lumen_compositor::{ClipboardEvent, CursorEvent};
     use bytes::Bytes;
+    use lumen_compositor::{ClipboardEvent, CursorEvent};
 
     #[test]
     fn cursor_default_encodes_kind() {

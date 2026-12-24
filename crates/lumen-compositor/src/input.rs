@@ -441,7 +441,10 @@ mod tests {
 
     #[test]
     fn pointer_motion_round_trips() {
-        let ev = InputEvent::PointerMotion { x: 100.5, y: 200.25 };
+        let ev = InputEvent::PointerMotion {
+            x: 100.5,
+            y: 200.25,
+        };
         let json = serde_json::to_string(&ev).unwrap();
         assert!(json.contains(r#""type":"pointer_motion""#));
         let back: InputEvent = serde_json::from_str(&json).unwrap();
@@ -477,7 +480,13 @@ mod tests {
         let json = r#"{"type":"pointer_axis","x":0.0,"y":-120.0}"#;
         let ev: InputEvent = serde_json::from_str(json).unwrap();
         match ev {
-            InputEvent::PointerAxis { x, y, source, v120_x, v120_y } => {
+            InputEvent::PointerAxis {
+                x,
+                y,
+                source,
+                v120_x,
+                v120_y,
+            } => {
                 assert!((y + 120.0).abs() < f64::EPSILON);
                 assert!(source.is_none());
                 assert!(v120_x.is_none());
@@ -489,7 +498,9 @@ mod tests {
 
     #[test]
     fn clipboard_write_round_trips() {
-        let ev = InputEvent::ClipboardWrite { text: "hello".into() };
+        let ev = InputEvent::ClipboardWrite {
+            text: "hello".into(),
+        };
         let json = serde_json::to_string(&ev).unwrap();
         let back: InputEvent = serde_json::from_str(&json).unwrap();
         match back {

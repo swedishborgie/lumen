@@ -454,13 +454,11 @@ impl WebRtcSession {
     /// which str0m doesn't recognise. We pick the registered candidate whose IP
     /// is in the same address family and scope (loopback ↔ loopback, else LAN).
     fn resolve_local_addr(&self, source_ip: std::net::IpAddr) -> std::net::SocketAddr {
-        let prefer_loopback = source_ip.is_loopback();
-        self.local_candidates
-            .iter()
-            .find(|a| a.ip().is_loopback() == prefer_loopback)
-            .or_else(|| self.local_candidates.first())
-            .copied()
-            .unwrap_or_else(|| self.socket.local_addr().unwrap())
+        resolve_local_addr_impl(
+            &self.local_candidates,
+            source_ip,
+            self.socket.local_addr().unwrap(),
+        )
     }
 
     /// Drive the str0m I/O state machine once. Must be called in a tight loop.
@@ -620,4 +618,60 @@ impl WebRtcSession {
 pub enum SessionState {
     Active,
     Closed,
+}
+
+/// Pure candidate-selection logic extracted from `RtcSession::resolve_local_addr`.
+///
+/// Picks the local candidate whose IP matches the source's scope (loopback for
+/// loopback sources, first non-loopback otherwise). Falls back to the first
+/// candidate, then to the socket's own address.
+fn resolve_local_addr_impl(
+    candidates: &[std::net::SocketAddr],
+    source_ip: std::net::IpAddr,
+    socket_addr: std::net::SocketAddr,
+) -> std::net::SocketAddr {
+    let prefer_loopback = source_ip.is_loopback();
+    candidates
+        .iter()
+        .find(|a| a.ip().is_loopback() == prefer_loopback)
+        .or_else(|| candidates.first())
+        .copied()
+        .unwrap_or(socket_addr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn addr(ip: &str, port: u16) -> std::net::SocketAddr {
+        format!("{ip}:{port}").parse().unwrap()
+    }
+
+    #[test]
+    fn loopback_source_prefers_loopback_candidate() {
+        let candidates = vec![addr("192.168.1.10", 5000), addr("127.0.0.1", 5000)];
+        let result = resolve_local_addr_impl(&candidates, "127.0.0.1".parse().unwrap(), addr("0.0.0.0", 5000));
+        assert_eq!(result.ip().to_string(), "127.0.0.1");
+    }
+
+    #[test]
+    fn lan_source_prefers_lan_candidate() {
+        let candidates = vec![addr("127.0.0.1", 5000), addr("192.168.1.10", 5000)];
+        let result = resolve_local_addr_impl(&candidates, "192.168.1.20".parse().unwrap(), addr("0.0.0.0", 5000));
+        assert_eq!(result.ip().to_string(), "192.168.1.10");
+    }
+
+    #[test]
+    fn falls_back_to_first_when_no_scope_match() {
+        // Only LAN candidates, but source is loopback — no loopback match.
+        let candidates = vec![addr("192.168.1.10", 5000)];
+        let result = resolve_local_addr_impl(&candidates, "127.0.0.1".parse().unwrap(), addr("0.0.0.0", 5000));
+        assert_eq!(result.ip().to_string(), "192.168.1.10");
+    }
+
+    #[test]
+    fn empty_candidates_falls_back_to_socket_addr() {
+        let result = resolve_local_addr_impl(&[], "127.0.0.1".parse().unwrap(), addr("0.0.0.0", 9999));
+        assert_eq!(result.port(), 9999);
+    }
 }

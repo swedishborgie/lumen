@@ -127,7 +127,7 @@ COPY web/         web/
 ARG LUMEN_VERSION=
 ENV LUMEN_VERSION=$LUMEN_VERSION
 
-RUN cargo build --release --bin lumen
+RUN cargo build --release -p lumen --bin lumen && cargo build --release -p lumen-e2e-fixture --bin lumen-e2e-fixture
 # Stage 2 — Runtime
 #   Minimal Ubuntu desktop + XWayland + Firefox + lumen.
 #   Select desktop environment at build time:
@@ -261,6 +261,8 @@ RUN usermod -l user -d /home/user -m -c "User" ubuntu \
 
 # ── Copy lumen binary from builder ────────────────────────────────────────────
 COPY --from=builder /build/target/release/lumen /usr/local/bin/lumen
+# E2E test fixture: deterministic Wayland client for input verification.
+COPY --from=builder /build/target/release/lumen-e2e-fixture /usr/local/bin/lumen-e2e-fixture
 
 # ── Copy and prepare entrypoint ───────────────────────────────────────────────
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh

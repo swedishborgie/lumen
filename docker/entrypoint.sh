@@ -87,6 +87,22 @@ if [ "$DESKTOP" = "kde" ]; then
         --auth none \
         --desktop kde \
         "$@"
+elif [ "${E2E_NO_COMPOSITOR:-0}" = "1" ]; then
+    # E2E mode: launch fixture directly as the only Wayland client (no WM).
+    # E2E_FIXTURE_TIMER=1 makes the fixture render a continuous animation
+    # (sweeping marker) for frame-arrival jitter measurement instead of the
+    # input grid.
+    FIXTURE_ARGS="--events /tmp/lumen-e2e-fixture-events.jsonl"
+    if [ "${E2E_FIXTURE_TIMER:-0}" = "1" ]; then
+        FIXTURE_ARGS="$FIXTURE_ARGS --timer"
+        echo "    Args: --auth none --launch lumen-e2e-fixture (timer mode) $*"
+    else
+        echo "    Args: --auth none --launch lumen-e2e-fixture $*"
+    fi
+    exec "$LUMEN_BIN" \
+        --auth none \
+        --launch "/usr/local/bin/lumen-e2e-fixture $FIXTURE_ARGS" \
+        "$@"
 else
     echo "    Args: --auth none --launch labwc $*"
     exec "$LUMEN_BIN" \

@@ -8,6 +8,8 @@ members = [
     "crates/lumen-web",
     "crates/lumen-turn",
     "crates/lumen-gamepad",
+    "crates/lumen-e2e",
+    "crates/lumen-e2e-fixture",
 ]
 resolver = "2"
 
@@ -43,6 +45,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 anyhow = "1"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 [package]
 name = "lumen"

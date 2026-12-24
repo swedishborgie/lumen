@@ -262,15 +262,22 @@ async fn main() -> Result<()> {
         tasks::spawn_fps_bridge(fps_rx.clone(), compositor_input_tx.clone());
         tasks::spawn_gamepad_manager(gamepad_rx, haptic_tx);
         let launch_pid_for_task = launch_pid.clone();
-        let launch_cb = move |pid: u32| {
-            launch_pid_for_task.store(pid, std::sync::atomic::Ordering::Relaxed);
+        // With --no-launch-filter the child PID is never stored, so the
+        // compositor's ancestry check (launch_pid == 0) stays disabled and
+        // any Wayland client may connect.
+        let launch_cb: Option<Box<dyn Fn(u32) + Send>> = if args.no_launch_filter {
+            None
+        } else {
+            Some(Box::new(move |pid: u32| {
+                launch_pid_for_task.store(pid, std::sync::atomic::Ordering::Relaxed);
+            }))
         };
         let shutdown_keep_alive = tasks::spawn_launch_task(
             args.effective_launch(),
             socket_name_rx,
             launch_shutdown_tx,
             launch_child.clone(),
-            Some(Box::new(launch_cb)),
+            launch_cb,
         );
         tasks::spawn_input_forwarder(input_rx, compositor_input_tx.clone(), gamepad_tx);
         tasks::spawn_haptic_fanout(haptic_rx, session_manager.clone());

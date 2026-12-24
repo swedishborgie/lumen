@@ -416,6 +416,10 @@ jobs:
           sleep 5
           pkill -f 'target/debug/lumen-e2e-fixture' || true
           ls -la target/e2e-cov-*.profraw 2>/dev/null || echo "no e2e profraws found"
+          # cargo-llvm-cov's report reads profraws from its own target dir;
+          # copy the daemon's profiles there so they merge with the unit run.
+          cp target/e2e-cov-*.profraw target/llvm-cov-target/ 2>/dev/null || true
+          ls target/llvm-cov-target/*.profraw 2>/dev/null | wc -l
 
       - name: Combined coverage report
         run: cargo llvm-cov report --workspace --ignore-filename-regex 'lumen-e2e|lumen-e2e-fixture' --summary-only --fail-under-regions 38

@@ -1,12 +1,17 @@
-# CI for incoming pull requests: unit tests, web tests, container image build
-# smoke test, and the end-to-end WebRTC suite against a running container.
+# CI for incoming pull requests AND pushes to main: unit tests, web tests,
+# container image build smoke test, and the end-to-end WebRTC suite against a
+# running container. Release builds live in release.yml (tag push).
 #
-# Strictly pull_request — release builds live in release.yml (tag push).
+# On a push to main only the coverage path runs (changes → unit →
+# coverage-e2e) so Codecov gets an up-to-date main-branch report; the web,
+# docker, and smoke jobs are PR-only.
 
 name: CI
 
 on:
   pull_request:
+  push:
+    branches: [main]
 
 env:
   CARGO_TERM_COLOR: always
@@ -45,6 +50,9 @@ jobs:
         id: filter
         uses: dorny/paths-filter@v3
         with:
+          # On a push to main there is no PR base, so diff against the commit
+          # before the push (the default for push events). fetch-depth: 0 above
+          # makes that ref available.
           filters: |
             rust:
               - '**/*.rs'
@@ -69,7 +77,8 @@ jobs:
     name: Unit Tests
     runs-on: ubuntu-latest
     # Rust sources or CI config changed (or not a PR) — otherwise skip; nothing
-    # in a docs-only or web-only change can break the workspace build.
+    # in a docs-only or web-only change can break the workspace build. On a push
+    # to main this always runs (it feeds the coverage job).
     if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
     needs: changes
     steps:
@@ -96,7 +105,9 @@ jobs:
   web:
     name: Web Tests
     runs-on: ubuntu-latest
-    # Always run: browser client edits are the common case and this job is cheap.
+    # PR-only: browser client edits are the common case and this job is cheap,
+    # but a main push only needs to refresh Codecov, not re-test the client.
+    if: github.event_name == 'pull_request'
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -132,9 +143,9 @@ jobs:
   docker-e2e:
     name: Docker Image + E2E Tests
     runs-on: ubuntu-latest
-    # Skip for docs-only or pure web/client changes: neither can affect the
-    # Rust image build or the e2e suite. Gated on the `changes` job.
-    if: github.event_name != 'pull_request' || needs.changes.outputs.docker == 'true'
+    # PR-only and gated on the `changes` job: a main push only needs to refresh
+    # Codecov, not rebuild/re-test the container image.
+    if: github.event_name == 'pull_request' && needs.changes.outputs.docker == 'true'
     needs: [changes]
     steps:
       - name: Checkout
@@ -272,6 +283,8 @@ jobs:
   coverage-e2e:
     name: Coverage (unit + e2e)
     runs-on: ubuntu-latest
+    # PR: gated on Rust changes. Push to main: always run so Codecov gets a
+    # fresh main-branch report (this is the only job that uploads to Codecov).
     if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
     needs: [changes]
     steps:
@@ -504,7 +517,9 @@ jobs:
   docker-variant-smoke:
     name: Desktop Variant Smoke Tests
     runs-on: ubuntu-latest
-    if: github.event_name != 'pull_request' || needs.changes.outputs.docker == 'true'
+    # PR-only: desktop image smoke tests validate incoming changes; a main push
+    # only needs to refresh Codecov.
+    if: github.event_name == 'pull_request' && needs.changes.outputs.docker == 'true'
     needs: [changes]
     strategy:
       fail-fast: false

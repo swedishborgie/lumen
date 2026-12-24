@@ -636,8 +636,9 @@ fn test_signaling_state() -> SignalingState {
 
 #[cfg(test)]
 mod handler_tests {
+    // IntoResponse is already in scope via `use super::*` (the handlers' return
+    // types pull it in); no separate import needed here.
     use super::*;
-    use axum::response::IntoResponse as _;
 
     #[tokio::test]
     async fn config_handler_reports_ice_and_capabilities() {

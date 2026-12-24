@@ -9,7 +9,9 @@
 //!   cargo test -p lumen-e2e -- --ignored --nocapture
 //!
 //! Environment variables:
-//!   LUMEN_E2E_URL   — signaling WebSocket URL (default ws://127.0.0.1:8080/ws/signal)
+//!   LUMEN_E2E_URL       — signaling WebSocket URL (default ws://127.0.0.1:8080/ws/signal)
+//!   LUMEN_CONTAINER_CMD — container runtime binary (default `podman`; CI uses
+//!                          `docker` since GitHub runners ship Docker, not Podman)
 
 use std::time::Duration;
 
@@ -19,6 +21,16 @@ use lumen_e2e::{client::connect_and_handshake, metrics_sink::MetricsSink, E2eEve
 fn signal_url() -> String {
     std::env::var("LUMEN_E2E_URL")
         .unwrap_or_else(|_| "ws://127.0.0.1:8080/ws/signal".into())
+}
+
+/// Container runtime binary used for `exec`/`cp` into the running lumen
+/// container. Defaults to `podman`; GitHub Actions runners have Docker, so CI
+/// sets this to `docker`. The subcommand syntax (`exec`, `cp`) is compatible
+/// between podman and docker.
+fn container_cmd() -> std::process::Command {
+    let bin =
+        std::env::var("LUMEN_CONTAINER_CMD").unwrap_or_else(|_| "podman".to_string());
+    std::process::Command::new(bin)
 }
 
 /// Wait for the server to become reachable (HTTP or WS).
@@ -250,7 +262,7 @@ async fn e2e_connect_and_receive_media() {
 /// in via `podman cp`. Skipped if the file already exists in the container.
 fn ensure_tone_wav(container: &str) {
     // Check if already present.
-    let check = std::process::Command::new("podman")
+    let check = container_cmd()
         .args(["exec", container, "test", "-f", "/tmp/tone.wav"])
         .output();
     if let Ok(o) = check {
@@ -299,21 +311,28 @@ fn ensure_tone_wav(container: &str) {
 
     let tmp = std::env::temp_dir().join("lumen-e2e-tone.wav");
     std::fs::write(&tmp, &wav).expect("write temp tone.wav");
-    let cp = std::process::Command::new("podman")
+    let cp = container_cmd()
         .args(["cp", tmp.to_str().unwrap(), &format!("{container}:/tmp/tone.wav")])
         .output()
-        .expect("podman cp tone.wav");
+        .expect("container cp tone.wav");
     assert!(cp.status.success(), "failed to copy tone.wav into container: {}", String::from_utf8_lossy(&cp.stderr));
     let _ = std::fs::remove_file(&tmp);
 }
 
-/// Audio e2e: plays a sine tone inside the container via `podman exec pw-play`
-/// and verifies Opus packets arrive. Requires the container name to be known.
+/// Audio e2e: plays a sine tone inside the audio-source container via
+/// `<container runtime> exec pw-play` and verifies Opus packets arrive.
+///
+/// The image under test (`docker/Dockerfile`) does not ship pw-play, so CI
+/// runs a minimal pipewire/wireplumber/pw-play sidecar container on the same
+/// host network namespace and points `LUMEN_E2E_AUDIO_CONTAINER` at it.
+/// Locally you can set it to any container with pw-play in PipeWire's graph.
 #[tokio::test]
 #[ignore = "requires a running lumen container with PipeWire"]
 async fn e2e_audio_with_source() {
     let url = signal_url();
-    let container = std::env::var("LUMEN_E2E_CONTAINER").unwrap_or_else(|_| "lumen-e2e".into());
+    let container = std::env::var("LUMEN_E2E_AUDIO_CONTAINER")
+        .or_else(|_| std::env::var("LUMEN_E2E_CONTAINER"))
+        .unwrap_or_else(|_| "lumen-e2e".into());
     assert!(
         wait_for_server(&url, Duration::from_secs(30)).await,
         "lumen server not reachable at {url}"
@@ -341,7 +360,7 @@ async fn e2e_audio_with_source() {
 
     // Start a sine wave player inside the container (routes to default sink,
     // which lumen has set to lumen_capture).
-    let play = std::process::Command::new("podman")
+    let play = container_cmd()
         .args([
             "exec",
             "-e", "XDG_RUNTIME_DIR=/run/user/1000",
@@ -373,8 +392,8 @@ async fn e2e_audio_with_source() {
     }
 
     // Stop the player.
-    let _ = std::process::Command::new("podman")
-        .args([&container, "pkill", "-f", "pw-play"])
+    let _ = container_cmd()
+        .args(["exec", &container, "pkill", "-f", "pw-play"])
         .output();
 
     assert!(
@@ -431,14 +450,14 @@ const FIXTURE_EVENTS: &str = "/tmp/lumen-e2e-fixture-events.jsonl";
 
 /// Truncate the fixture events file so each test starts clean.
 fn fixture_clear_events() {
-    let _ = std::process::Command::new("podman")
+    let _ = container_cmd()
         .args(["exec", "lumen-e2e", "sh", "-c", ": > /tmp/lumen-e2e-fixture-events.jsonl"])
         .output();
 }
 
 /// Read the fixture's event log from the container and return parsed lines.
 fn fixture_read_events() -> Vec<serde_json::Value> {
-    let out = std::process::Command::new("podman")
+    let out = container_cmd()
         .args(["exec", "lumen-e2e", "cat", FIXTURE_EVENTS])
         .output();
     let Ok(out) = out else { return vec![] };

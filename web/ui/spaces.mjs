@@ -1,4 +1,4 @@
-/** Install the workspace picker on an attached Hyprland stream. */
+/** Install the workspace picker on an attached desktop stream (workspace switching needs Hyprland). */
 export function installSpacesPicker(client, picker, video, closeTray) {
   const list = picker.querySelector('#spaces-list');
   const status = picker.querySelector('#spaces-status');

@@ -32,6 +32,14 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+        with:
+          # Use the default `docker` driver, not an isolated docker-container
+          # builder: the variant images start FROM lumen-builder:latest, which
+          # was `load`ed into the host daemon by the preceding step. A
+          # docker-container driver runs builds in a separate container that
+          # cannot see host-daemon images, so it would try to pull
+          # lumen-builder from a registry and fail with insufficient_scope.
+          driver: docker
 
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -97,6 +105,14 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+        with:
+          # Use the default `docker` driver, not an isolated docker-container
+          # builder: the variant images start FROM lumen-builder:latest, which
+          # was `load`ed into the host daemon by the preceding step. A
+          # docker-container driver runs builds in a separate container that
+          # cannot see host-daemon images, so it would try to pull
+          # lumen-builder from a registry and fail with insufficient_scope.
+          driver: docker
 
       - name: Build .deb
         uses: docker/build-push-action@v6
@@ -153,6 +169,14 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+        with:
+          # Use the default `docker` driver, not an isolated docker-container
+          # builder: the variant images start FROM lumen-builder:latest, which
+          # was `load`ed into the host daemon by the preceding step. A
+          # docker-container driver runs builds in a separate container that
+          # cannot see host-daemon images, so it would try to pull
+          # lumen-builder from a registry and fail with insufficient_scope.
+          driver: docker
 
       - name: Build .rpm
         uses: docker/build-push-action@v6

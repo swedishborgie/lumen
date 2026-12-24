@@ -45,7 +45,10 @@ pub struct SignalingState {
     /// Restrict the browser to TURN relay candidates, used for SSH forwarding.
     pub ice_relay_only: bool,
     pub desktop_viewer: Option<DesktopViewer>,
-    pub spaces: Option<mpsc::Sender<crate::SpaceRequest>>,
+    /// Sender for workspace list/switch requests, when the attached desktop
+    /// backend supports them. Named `spaces` because that is the wire-protocol
+    /// term the browser uses.
+    pub spaces: Option<mpsc::Sender<crate::WorkspaceRequest>>,
     pub https: bool,
     /// Hostname served to the browser via `/api/config` and the PWA manifest.
     pub hostname: String,
@@ -117,7 +120,7 @@ enum ServerMessage {
         fps: f64,
     },
     Spaces {
-        state: crate::Spaces,
+        state: crate::WorkspaceList,
         selected: bool,
     },
     SpacesError {
@@ -284,14 +287,16 @@ async fn handle_socket(mut socket: WebSocket, state: SignalingState) {
                             _ => None,
                         };
                         let (reply, result) = tokio::sync::oneshot::channel();
-                        let response = if spaces.try_send(crate::SpaceRequest { select, reply }).is_ok() {
+                        // Error messages are backend-neutral: the attached
+                        // desktop may not be Hyprland.
+                        let response = if spaces.try_send(crate::WorkspaceRequest { select, reply }).is_ok() {
                             match tokio::time::timeout(std::time::Duration::from_secs(8), result).await {
                                 Ok(Ok(Ok(state))) => ServerMessage::Spaces { state, selected: select.is_some() },
                                 Ok(Ok(Err(message))) => ServerMessage::SpacesError { message },
-                                _ => ServerMessage::SpacesError { message: "Hyprland did not respond. Try again.".into() },
+                                _ => ServerMessage::SpacesError { message: "The desktop did not respond. Try again.".into() },
                             }
                         } else {
-                            ServerMessage::SpacesError { message: "Spaces is busy. Try again.".into() }
+                            ServerMessage::SpacesError { message: "Workspace switching is busy. Try again.".into() }
                         };
                         if let Ok(json) = serde_json::to_string(&response) {
                             let _ = socket.send(Message::Text(json.into())).await;

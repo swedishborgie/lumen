@@ -1,0 +1,229 @@
+# syntax=docker/dockerfile:1
+# =============================================================================
+# lumen desktop image — Hyprland variant.
+#
+# Runs a real Hyprland compositor so lumen's existing-desktop mirroring mode
+# (`lumen --output <OUTPUT>`) can be exercised end to end: screencopy capture,
+# virtual-keyboard/pointer input injection, and workspace switching over
+# Hyprland's IPC socket.
+#
+# This variant is Arch-based because Ubuntu 25.10 only ships Hyprland 0.41,
+# while lumen's workspace picker needs the Lua-era IPC (>= 0.55). The heavy
+# compile still happens in an inline builder stage within this file; the runtime
+# starts from clean Arch and copies only the finished binaries out.
+#
+# Build (from the repo root) — one step; the cargo-chef layers are shared across
+# variants via the BuildKit cache, so rebuilds stay fast:
+#   podman build -f docker/Dockerfile.hyprland -t lumen:hyprland .
+#
+# Run (see docker/hyprland/README.md for the full story):
+#   Nested under a host session (works on any desktop machine):
+#     podman run -d --name hypr \
+#       -e XDG_RUNTIME_DIR=/run/user/1000 -e WAYLAND_DISPLAY=wayland-0 \
+#       -v /run/user/1000:/run/user/1000:z -v /dev/dri:/dev/dri:z \
+#       lumen:hyprland
+#   Or with a dedicated/idle GPU passed through via --device /dev/dri.
+# =============================================================================
+
+# ── Inline build stages (planner + builder) ───────────────────────────────────
+# Self-contained on purpose: each variant Dockerfile compiles lumen itself so a
+# single `docker build -f docker/Dockerfile.<variant> .` works with no separate
+# builder-image step. The cargo-chef layers below are shared across variants via
+# the BuildKit cache (cache-from/cache-to), so rebuilds stay fast even though
+# each file carries its own copy of these stages.
+# ── Stage 1: Planner ──────────────────────────────────────────────────────────
+# Computes a cargo-chef recipe from the workspace manifests. Intentionally
+# minimal — only Rust + cargo-chef, not the full C/C++ library stack.
+FROM docker.io/ubuntu:25.10 AS planner
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    ca-certificates \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl https://sh.rustup.rs -sSf | sh -s -- -y --default-toolchain stable --profile minimal
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+# Pin with --locked for reproducibility; bump the version to pick up new releases.
+RUN cargo install cargo-chef --locked --version 0.1.77
+
+WORKDIR /build
+
+# Copy the entire workspace so cargo-chef can resolve the full dependency graph.
+COPY Cargo.toml Cargo.lock ./
+COPY crates/lumen-compositor/Cargo.toml crates/lumen-compositor/
+COPY crates/lumen-audio/Cargo.toml      crates/lumen-audio/
+COPY crates/lumen-encode/Cargo.toml     crates/lumen-encode/
+COPY crates/lumen-webrtc/Cargo.toml     crates/lumen-webrtc/
+COPY crates/lumen-web/Cargo.toml        crates/lumen-web/
+COPY crates/lumen-turn/Cargo.toml       crates/lumen-turn/
+COPY crates/lumen-gamepad/Cargo.toml    crates/lumen-gamepad/
+COPY src/ src/
+COPY crates/ crates/
+
+RUN cargo chef prepare --recipe-path recipe.json
+
+# ── Stage 2: Builder ──────────────────────────────────────────────────────────
+# 1. Verifies rustfmt-cleanliness of the workspace source.
+# 2. Compiles all third-party dependencies from the recipe (cached layer;
+#    invalidated only when Cargo.toml / Cargo.lock changes).
+# 3. Compiles the application code on top (fast; re-runs on source changes).
+FROM docker.io/ubuntu:25.10 AS builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# ── System build dependencies (one layer) ────────────────────────────────────
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    # Rust toolchain bootstrap
+    curl \
+    ca-certificates \
+    # Build essentials
+    build-essential \
+    pkg-config \
+    cmake \
+    nasm \
+    # Bindgen / LLVM
+    clang \
+    libclang-dev \
+    llvm \
+    # Wayland / Smithay
+    libwayland-dev \
+    libxkbcommon-dev \
+    libpixman-1-dev \
+    # EGL / GLES / GBM / DRM (GPU backend)
+    libegl-dev \
+    libgles2-mesa-dev \
+    libgbm-dev \
+    libdrm-dev \
+    # libinput (input handling)
+    libinput-dev \
+    libevdev-dev \
+    libudev-dev \
+    # PipeWire (lumen-audio)
+    libpipewire-0.3-dev \
+    libspa-0.2-dev \
+    # Opus codec
+    libopus-dev \
+    # Software H.264 encoder
+    libx264-dev \
+    # VA-API hardware encoder
+    libva-dev \
+    # FFmpeg (ffmpeg-next / ffmpeg-sys-next crates)
+    libavcodec-dev \
+    libavformat-dev \
+    libavutil-dev \
+    libavfilter-dev \
+    libavdevice-dev \
+    libswscale-dev \
+    libswresample-dev \
+    # PAM (lumen-web authentication)
+    libpam0g-dev \
+    # OpenSSL (reqwest / openidconnect)
+    libssl-dev \
+    # Git (Cargo fetches Smithay from git)
+    git \
+    && rm -rf /var/lib/apt/lists/*
+
+# ── Rust toolchain ─────────────────────────────────────────────────────────────
+# Pinned (not `stable`) so the fmt gate matches .github/workflows/ci.yml;
+# floating toolchains can reformat differently across rustc releases.
+RUN curl https://sh.rustup.rs -sSf | sh -s -- -y --default-toolchain 1.93.0 --profile minimal
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+# rustfmt: the build doubles as the formatting gate for release builds too,
+# mirroring the `Rustfmt` step in ci.yml.
+RUN rustup component add rustfmt
+
+RUN cargo install cargo-chef --locked --version 0.1.77
+
+WORKDIR /build
+
+# ── Cache layer: compile all dependencies ─────────────────────────────────────
+# This RUN step is the only one that changes when Cargo.toml / Cargo.lock
+# changes. On source-only rebuilds the layer is reused and this step is
+# skipped entirely, saving the bulk of compile time.
+COPY --from=planner /build/recipe.json recipe.json
+
+RUN cargo chef cook --release --recipe-path recipe.json
+
+# ── Full build ─────────────────────────────────────────────────────────────────
+# All dependencies are already compiled above. Only application crates are
+# recompiled here, which is fast.
+COPY Cargo.toml Cargo.lock ./
+COPY src/         src/
+COPY crates/      crates/
+COPY web/         web/
+
+# Inject the release version so CARGO_PKG_VERSION is not the only source.
+# In CI this is set to the stripped git tag (e.g. "0.2.0"); locally it is unset
+# and build.rs falls back to the version in Cargo.toml.
+ARG LUMEN_VERSION=
+ENV LUMEN_VERSION=$LUMEN_VERSION
+
+# Formatting gate: run before compiling so unformatted sources fail the build
+# (and the release) instead of silently shipping. Mirrors ci.yml's Rustfmt step.
+RUN cargo fmt --all --check
+
+RUN cargo build --release -p lumen --bin lumen && cargo build --release -p lumen-e2e-fixture --bin lumen-e2e-fixture
+FROM docker.io/archlinux:latest AS runtime
+
+ENV LANG=C.UTF-8
+ENV LC_ALL=C.UTF-8
+
+# ── Runtime packages (one layer) ──────────────────────────────────────────────
+# hyprland pulls its own runtime deps; weston + mesa provide the Wayland/nested
+# backend path; the rest covers audio, fonts, and utilities. Firefox is left
+# out to keep the image small — enable it for in-container smoke tests.
+RUN pacman -Syy --needed --noconfirm \
+        hyprland \
+        weston \
+        mesa \
+        mesa-utils \
+        # ── Browser for in-container smoke tests (skip: huge download) ────────
+        # firefox \
+        # ── Audio ─────────────────────────────────────────────────────────────
+        pipewire \
+        pipewire-pulse \
+        wireplumber \
+        # ── Fonts (Hyprland renders text via pango) ───────────────────────────
+        ttf-dejavu \
+        ttf-liberation \
+        fontconfig \
+        # ── Utilities ─────────────────────────────────────────────────────────
+        iproute2 \
+        procps-ng \
+        which \
+    && pacman -Scc --noconfirm
+
+# ── User + Hyprland config (one layer) ────────────────────────────────────────
+# The render/video groups let aquamarine's DRM allocator open host GPU nodes
+# passed in with --device /dev/dri. The Lua config disables XWayland (a nested
+# session otherwise deadlocks against the host's XWayland) — Hyprland 0.57
+# reads hyprland.lua, not .conf.
+COPY docker/hyprland/hyprland.lua /tmp/hyprland.lua
+RUN useradd -m -s /bin/bash -G render,video user \
+    && mkdir -p /home/user/.config/hypr /home/user/.cache \
+    && install -m 0644 /tmp/hyprland.lua /home/user/.config/hypr/hyprland.lua \
+    && rm -f /tmp/hyprland.lua \
+    && chown -R user:user /home/user
+
+# ── lumen binaries + entrypoint from the shared builder image ────────────────
+COPY --from=builder /build/target/release/lumen /usr/local/bin/lumen
+COPY docker/hyprland/entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh
+
+# Defaults to a dir the container user owns; override with -e XDG_RUNTIME_DIR=...
+# when sharing it with a host process. For nesting into a host session, run with
+# --userns=keep-id so the container 'user' maps to the host user and can write
+# the host's $XDG_RUNTIME_DIR (see docker/hyprland/README.md).
+ENV XDG_RUNTIME_DIR=/tmp/lumen-hypr-runtime
+ENV XDG_CACHE_HOME=/home/user/.cache
+
+# 8080: lumen HTTP / WebRTC signaling
+EXPOSE 8080
+
+USER user
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

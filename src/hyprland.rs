@@ -1,4 +1,9 @@
 //! Attach to an existing Wayland output without starting a compositor.
+//!
+//! Capture (wlr-screencopy) and input injection (virtual keyboard/pointer) are
+//! generic Wayland client work. Workspace switching is the only part that needs
+//! a specific compositor: it talks to Hyprland's IPC socket, and is enabled
+//! automatically when `HYPRLAND_INSTANCE_SIGNATURE` is present in the session.
 mod input;
 mod spaces;
 
@@ -24,7 +29,7 @@ use wayland_protocols_wlr::screencopy::v1::client::{
 pub struct Source {
     pub size: (u32, u32),
     pub frames: broadcast::Receiver<CapturedFrame>,
-    pub spaces: Option<mpsc::Sender<lumen_web::SpaceRequest>>,
+    pub spaces: Option<mpsc::Sender<lumen_web::WorkspaceRequest>>,
 }
 
 impl Source {
@@ -48,7 +53,7 @@ impl Source {
         let (frames_tx, frames) = broadcast::channel(4);
         let (startup_tx, startup_rx) = oneshot::channel();
         std::thread::Builder::new()
-            .name("hyprland-capture".into())
+            .name("desktop-capture".into())
             .spawn(move || {
                 let startup = (|| {
                     let (mut capture, mut queue) = Capture::open(&output)?;
@@ -74,15 +79,15 @@ impl Source {
                 if let Err(err) =
                     capture.run(&mut queue, &frames_tx, &mut input, &peers, &fps, controls)
                 {
-                    tracing::error!("Hyprland capture stopped: {err:#}");
+                    tracing::error!("capture stopped: {err:#}");
                 }
                 let _ = fatal.send(());
             })?;
         Ok(Self {
             size: tokio::time::timeout(Duration::from_secs(5), startup_rx)
                 .await
-                .context("Hyprland did not finish capture setup")?
-                .context("Hyprland capture thread exited")??,
+                .context("desktop session did not finish capture setup")?
+                .context("capture thread exited")??,
             frames,
             spaces: space_tx,
         })
@@ -91,7 +96,7 @@ impl Source {
 
 struct Controls<'a> {
     desktop: spaces::Desktop,
-    requests: &'a mut mpsc::Receiver<lumen_web::SpaceRequest>,
+    requests: &'a mut mpsc::Receiver<lumen_web::WorkspaceRequest>,
     output: String,
     keyframe: Arc<AtomicBool>,
 }
@@ -103,7 +108,7 @@ impl Controls<'_> {
         capture: &mut Capture,
         queue: &mut EventQueue<Capture>,
         time: u32,
-    ) -> Result<lumen_web::Spaces> {
+    ) -> Result<lumen_web::WorkspaceList> {
         let target = self.desktop.output_for_space(id)?;
         // Prepare the new source first. If opening it fails, keep streaming from the old one.
         let replacement = if target == self.output {
@@ -148,7 +153,7 @@ impl Buffer {
                     | wl_shm::Format::Xbgr8888
                     | wl_shm::Format::Abgr8888
             ),
-            "unsupported Hyprland SDR capture format {pixel:?}"
+            "unsupported SDR capture format {pixel:?}"
         );
         ensure!(
             width > 0
@@ -230,14 +235,14 @@ struct Capture {
 impl Capture {
     fn open(name: &str) -> Result<(Self, EventQueue<Self>)> {
         let connection = Connection::connect_to_env()
-            .context("run Lumen from inside the active Hyprland session")?;
+            .context("run Lumen from inside the active desktop session")?;
         let (globals, mut queue) = registry_queue_init::<Self>(&connection)?;
         let qh = queue.handle();
         let mut capture = Self {
             manager: Some(
                 globals
                     .bind(&qh, 3..=3, ())
-                    .context("Hyprland screencopy v3 is unavailable")?,
+                    .context("wlr-screencopy v3 is unavailable (the compositor may be too old)")?,
             ),
             shm: Some(globals.bind(&qh, 1..=1, ())?),
             ..Default::default()
@@ -324,10 +329,7 @@ impl Capture {
             }
         }
         queue.dispatch_pending(self)?;
-        ensure!(
-            !self.lost_output,
-            "selected Hyprland monitor was disconnected"
-        );
+        ensure!(!self.lost_output, "selected monitor was disconnected");
         Ok(())
     }
 
@@ -407,7 +409,7 @@ impl Capture {
             }
             if let Some((_, at)) = &self.request {
                 if at.elapsed() > Duration::from_secs(3) {
-                    bail!("Hyprland stopped delivering frames");
+                    bail!("the compositor stopped delivering frames");
                 }
             } else if active && now >= next_frame {
                 self.request(&queue.handle())?;
@@ -463,29 +465,52 @@ impl Dispatch<frame::ZwlrScreencopyFrameV1, ()> for Capture {
         qh: &QueueHandle<Self>,
     ) {
         let complete = match event {
-            frame::Event::Buffer { format: WEnum::Value(pixel), width, height, stride } => {
+            frame::Event::Buffer {
+                format: WEnum::Value(pixel),
+                width,
+                height,
+                stride,
+            } => {
                 state.format = Some((pixel, width, height, stride));
                 return;
             }
             frame::Event::BufferDone => {
                 let copy = (|| {
-                    let format = state.format.context("compositor did not advertise an SDR SHM format")?;
+                    let format = state
+                        .format
+                        .context("compositor did not advertise an SDR SHM format")?;
                     if state.buffer.as_ref().is_none_or(|b| b.format != format) {
-                        state.buffer = Some(Buffer::new(format, state.shm.as_ref().context("missing wl_shm")?, qh)?);
+                        state.buffer = Some(Buffer::new(
+                            format,
+                            state.shm.as_ref().context("missing wl_shm")?,
+                            qh,
+                        )?);
                     }
-                    frame.copy(&state.buffer.as_ref().context("missing capture buffer")?.proxy);
+                    frame.copy(
+                        &state
+                            .buffer
+                            .as_ref()
+                            .context("missing capture buffer")?
+                            .proxy,
+                    );
                     state.size = (format.1, format.2);
                     Ok(())
                 })();
-                if copy.is_ok() { return; }
+                if copy.is_ok() {
+                    return;
+                }
                 copy
             }
-            frame::Event::Flags { flags: WEnum::Value(flags) } => {
+            frame::Event::Flags {
+                flags: WEnum::Value(flags),
+            } => {
                 state.inverted = flags.contains(frame::Flags::YInvert);
                 return;
             }
             frame::Event::Ready { .. } => Ok(()),
-            frame::Event::Failed => Err(anyhow::anyhow!("Hyprland refused screencopy; check whether the session is locked or the monitor is asleep")),
+            frame::Event::Failed => Err(anyhow::anyhow!(
+                "screencopy was refused; the session may be locked or the monitor asleep"
+            )),
             _ => return,
         };
         frame.destroy();

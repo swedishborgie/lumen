@@ -40,42 +40,34 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Each variant Dockerfile is self-contained (inline planner+builder
+      # stages) and takes LUMEN_VERSION as a build arg; cargo-chef keeps the
+      # long-lived dependency layer cached across runs.
       - name: Build and push (labwc)
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: docker/Dockerfile
+          file: docker/Dockerfile.labwc
           push: true
+          build-args: |
+            LUMEN_VERSION=${{ steps.version.outputs.VERSION }}
           tags: |
             ghcr.io/swedishborgie/lumen:${{ steps.version.outputs.VERSION }}-labwc
             ghcr.io/swedishborgie/lumen:latest-labwc
-          build-args: |
-            LUMEN_VERSION=${{ steps.version.outputs.VERSION }}
-            DESKTOP=labwc
-          # cargo-chef separates the long-lived dependency layer from the
-          # short-lived application layer.  The GHA BuildKit cache preserves
-          # both across runs; only source changes trigger a recompile.
-          cache-from: type=gha,scope=lumen-docker
-          cache-to: type=gha,scope=lumen-docker,mode=max
 
       - name: Build and push (kde)
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: docker/Dockerfile
+          file: docker/Dockerfile.kde
           push: true
+          build-args: |
+            LUMEN_VERSION=${{ steps.version.outputs.VERSION }}
           tags: |
             ghcr.io/swedishborgie/lumen:${{ steps.version.outputs.VERSION }}
             ghcr.io/swedishborgie/lumen:latest
             ghcr.io/swedishborgie/lumen:${{ steps.version.outputs.VERSION }}-kde
             ghcr.io/swedishborgie/lumen:latest-kde
-          build-args: |
-            LUMEN_VERSION=${{ steps.version.outputs.VERSION }}
-            DESKTOP=kde
-          # Reuses the planner, builder, and shared runtime layers cached by the
-          # labwc step above; only the DESKTOP-specific apt-get layer is rebuilt.
-          cache-from: type=gha,scope=lumen-docker
-          cache-to: type=gha,scope=lumen-docker,mode=max
 
   # ─────────────────────────────────────────────────────────────────────────────
   # Build the .deb package and attach it to the GitHub Release.

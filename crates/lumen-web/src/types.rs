@@ -76,28 +76,6 @@ impl Default for ServerCapabilities {
     }
 }
 
-/// An existing compositor workspace, not a new virtual desktop.
-#[derive(Debug, serde::Serialize)]
-pub struct Space {
-    pub id: i32,
-    pub name: String,
-    pub monitor: String,
-    pub windows: usize,
-}
-
-/// The available spaces and the one currently visible in the stream.
-#[derive(Debug, serde::Serialize)]
-pub struct Spaces {
-    pub active: Option<i32>,
-    pub spaces: Vec<Space>,
-}
-
-/// Command sent from an authenticated viewer to the attached desktop.
-pub struct SpaceRequest {
-    pub select: Option<i32>,
-    pub reply: tokio::sync::oneshot::Sender<Result<Spaces, String>>,
-}
-
 /// Configuration for the HTTP + WebSocket server.
 pub struct WebServerConfig {
     pub bind_addr: SocketAddr,
@@ -121,7 +99,7 @@ pub struct WebServerConfig {
     /// Require a trusted signaling origin and one viewer for an attached desktop.
     pub desktop_access: Option<crate::DesktopAccess>,
     /// Workspace commands, if the selected desktop supports them.
-    pub spaces: Option<tokio::sync::mpsc::Sender<SpaceRequest>>,
+    pub spaces: Option<tokio::sync::mpsc::Sender<crate::WorkspaceRequest>>,
     /// Hostname shown in the browser tab title and PWA app name.
     pub hostname: String,
     /// Optional graceful-shutdown signal. When the sender is dropped or sends,

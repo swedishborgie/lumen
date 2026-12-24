@@ -42,10 +42,10 @@ impl Seat {
     ) -> Result<Self> {
         let vk: ZwpVirtualKeyboardManagerV1 = globals
             .bind(qh, 1..=1, ())
-            .context("Hyprland virtual keyboard is unavailable")?;
+            .context("virtual keyboard is unavailable")?;
         let vp: ZwlrVirtualPointerManagerV1 = globals
             .bind(qh, 2..=2, ())
-            .context("Hyprland output-bound virtual pointer is unavailable")?;
+            .context("output-bound virtual pointer is unavailable")?;
         let keyboard = vk.create_virtual_keyboard(seat, qh, ());
         let pointer = vp.create_virtual_pointer_with_output(Some(seat), Some(output), qh, ());
         let keymap = xkb::Keymap::new_from_names(

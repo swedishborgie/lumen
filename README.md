@@ -114,7 +114,11 @@ podman run --rm -it --device /dev/dri --network host ghcr.io/swedishborgie/lumen
 podman run --rm -it --device /dev/dri --network host ghcr.io/swedishborgie/lumen:latest-kde
 ```
 
-See [`docker/README.md`](docker/README.md) for full GPU passthrough, gamepad, and networking options.
+See [`docker/README.md`](docker/README.md) for full GPU passthrough, gamepad,
+and networking options. A **Hyprland** desktop image is also available (built
+from source via `docker/Dockerfile.hyprland`) — it runs a Hyprland session to be
+mirrored by [existing-desktop mode](#share-an-existing-desktop-session-experimental)
+rather than streaming a Lumen-managed desktop.
 
 ---
 
@@ -180,14 +184,15 @@ ssh -N -o ExitOnForwardFailure=yes \
 
 Open `http://127.0.0.1:8080`. Keep your normal authentication and desktop launch options. UDP stays inside the remote host or container. See [SSH forwarding](dev-docs/ssh-forwarding.md) for settings, container deployment, and verification.
 
-### Share an existing Hyprland session (experimental)
+### Share an existing desktop session (experimental)
 
-From a terminal inside a running Hyprland session, use `hyprctl monitors`
-to find the output you want to share. Use the same authentication and WebRTC
-settings as for a Lumen-managed desktop. For example, with native HTTPS:
+From a terminal inside your running Wayland session, use your compositor's
+monitor listing (`hyprctl monitors` on Hyprland) to find the output you want
+to share. Use the same authentication and WebRTC settings as for a Lumen-
+managed desktop. For example, with native HTTPS:
 
 ```sh
-lumen --hyprland-output DP-1 --auth basic \
+lumen --output DP-1 --auth basic \
   --bind-addr 0.0.0.0:8443 \
   --browser-origin https://desktop.example.net:8443 \
   --tls-cert /path/to/fullchain.pem --tls-key /path/to/key.pem
@@ -199,12 +204,13 @@ non-default). If a trusted reverse proxy terminates HTTPS, keep that public
 origin, bind Lumen to loopback, omit the TLS files, and proxy WebSocket upgrades
 as well as HTTP. WebRTC still needs a reachable ICE path; proxying HTTPS alone
 does not carry media. To use SSH forwarding instead, use the loopback setup above
-with `--hyprland-output DP-1`; `--browser-origin` is optional for that setup.
+with `--output DP-1`; `--browser-origin` is optional for that setup.
 
-The browser's **Spaces** sidebar lets you switch to an existing workspace
-on another monitor without moving its windows. Workspace switching requires
-Hyprland 0.55 or newer with a Lua config and `HYPRLAND_INSTANCE_SIGNATURE`
-from the running session.
+Capture and input work on any compositor that exposes `zwlr_screencopy`,
+a virtual keyboard, and an output-bound virtual pointer. The browser's
+**Spaces** sidebar (workspace switching) additionally requires Hyprland
+0.55 or newer with a Lua config; it is enabled automatically when
+`HYPRLAND_INSTANCE_SIGNATURE` from the running session is present.
 
 This mode supports one authenticated viewer, SDR video with software H.264,
 and a US keyboard layout. The capture width and height must both be even.

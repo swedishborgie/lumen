@@ -3,7 +3,7 @@ title: Docker / Podman
 layout: default
 parent: Getting Started
 nav_order: 1
-description: "Run Lumen inside a Podman container with a bundled desktop environment (labwc or KDE) and Firefox."
+description: "Run Lumen inside a Podman container with a bundled desktop environment (labwc, KDE Plasma, or Hyprland) and Firefox."
 ---
 
 # Docker / Podman
@@ -17,7 +17,7 @@ description: "Run Lumen inside a Podman container with a bundled desktop environ
 {:toc}
 </details>
 
-The Lumen container image bundles a complete desktop environment — **labwc** or **KDE Plasma**, **XWayland**, and **Firefox** — on top of Ubuntu. It's the fastest way to try Lumen without installing anything on your host system.
+The Lumen container images bundle a complete desktop environment — **labwc**, **KDE Plasma**, or **Hyprland** — along with **XWayland** and **Firefox**. The labwc and KDE images run on Ubuntu; the Hyprland image runs on Arch (Ubuntu only ships an older Hyprland than Lumen's workspace picker supports). It's the fastest way to try Lumen without installing anything on your host system.
 
 {: .note }
 The instructions below use `podman`. `docker` works as a drop-in replacement for every command.
@@ -40,6 +40,12 @@ podman pull ghcr.io/swedishborgie/lumen:latest-kde
 | ------------------------------ | ----------------------------------------- | -------- |
 | `latest-labwc` _(recommended)_ | labwc — lightweight wlroots compositor    | foot     |
 | `latest-kde`                   | KDE Plasma 6 (kwin_wayland + plasmashell) | Konsole  |
+
+{: .note }
+A **Hyprland** desktop image is also available for testing Lumen's
+[existing-desktop mirroring mode](#hyprland-image). It is not published to the
+classic registry tags (it is a mirror *target*, not a Lumen-managed desktop) —
+build it from source with `docker/Dockerfile.hyprland`; see below.
 
 ---
 
@@ -207,3 +213,46 @@ On hosts with SELinux or AppArmor enforcement, GPU device passthrough may requir
 | `firefox`      | Browser — auto-started on launch              |
 | `konsole`      | KDE terminal emulator                         |
 | `pipewire`     | Audio server for audio capture                |
+
+### Hyprland image
+
+The Hyprland image is a **mirror target**, built from source rather than pulled
+from the registry. It is different in kind from the other two: it does **not** run
+Lumen-managed streaming. It boots a real Hyprland 0.57 desktop and *waits* to be
+mirrored by Lumen's existing-desktop mode (`lumen --output <OUTPUT>`), which is
+how the workspace-switching (**Spaces** sidebar) feature is exercised end to end.
+
+| Component    | Purpose                                                        |
+| ------------ | -------------------------------------------------------------- |
+| `hyprland`   | Hyprland 0.57 compositor (the desktop being mirrored)          |
+| `weston`     | Provides the Wayland/nested backend path for rendering         |
+| `mesa`       | GPU/render stack                                                |
+| `pipewire`   | Audio server                                                    |
+| `lumen`      | Present, but not started by the entrypoint (it runs outside)   |
+
+Build and run it from source — see [`docker/hyprland/README.md`](../../docker/hyprland/README.md)
+for the full guide, including the nested-under-host-session and dedicated-GPU
+options. Short version:
+
+```bash
+podman build -f docker/Dockerfile.hyprland -t lumen:hyprland .
+
+# Nested under a host Wayland session (--userns=keep-id maps the container user
+# to your host user so it can write the host's $XDG_RUNTIME_DIR):
+podman run -d --name hypr \
+    -e XDG_RUNTIME_DIR=/run/user/1000 -e WAYLAND_DISPLAY=wayland-0 \
+    -v /run/user/1000:/run/user/1000:z -v /dev/dri:/dev/dri:z \
+    --userns=keep-id \
+    lumen:hyprland
+```
+
+Then attach from the host (or a sibling container):
+
+```bash
+lumen --output <OUTPUT> --browser-origin https://...
+```
+
+{: .warning }
+Hyprland needs either a GPU or a host Wayland session to nest into; there is no
+software-rendering fallback (aquamarine requires a DRM/GBM allocator). On a
+headless machine with neither, the compositor will not start.

@@ -4,13 +4,13 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
-use lumen_web::{Space, Spaces};
+use lumen_web::{Workspace, WorkspaceList};
 use serde::Deserialize;
 
 pub(super) struct Desktop(PathBuf);
 
 #[derive(Deserialize)]
-struct Workspace {
+struct HyprWorkspace {
     id: i32,
     name: String,
     monitor: String,
@@ -32,6 +32,9 @@ struct Monitor {
 }
 
 impl Desktop {
+    /// Connect to the running Hyprland session's IPC socket, if one is
+    /// advertised. Returns `Err` when the environment does not identify a
+    /// Hyprland session; callers treat that as "workspace switching off".
     pub(super) fn from_env() -> Result<Self> {
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("missing XDG_RUNTIME_DIR")?;
         let instance = std::env::var("HYPRLAND_INSTANCE_SIGNATURE")?;
@@ -64,7 +67,7 @@ impl Desktop {
         serde_json::from_str(&self.request("j/monitors")?).context("read Hyprland monitors")
     }
 
-    fn workspaces(&self) -> Result<Vec<Workspace>> {
+    fn workspaces(&self) -> Result<Vec<HyprWorkspace>> {
         serde_json::from_str(&self.request("j/workspaces")?).context("read Hyprland workspaces")
     }
 
@@ -77,7 +80,7 @@ impl Desktop {
             .context("That space is no longer available")
     }
 
-    pub(super) fn snapshot(&self, output: &str) -> Result<Spaces> {
+    pub(super) fn snapshot(&self, output: &str) -> Result<WorkspaceList> {
         let monitors = self.monitors()?;
         let active = monitors
             .iter()
@@ -87,7 +90,7 @@ impl Desktop {
             .workspaces()?
             .into_iter()
             .filter(|w| monitors.iter().any(|m| m.name == w.monitor))
-            .map(|w| Space {
+            .map(|w| Workspace {
                 id: w.id,
                 name: w.name,
                 monitor: w.monitor,
@@ -95,10 +98,13 @@ impl Desktop {
             })
             .collect();
         spaces.sort_by_key(|w| (w.id <= 0, w.id));
-        Ok(Spaces { active, spaces })
+        Ok(WorkspaceList {
+            active,
+            workspaces: spaces,
+        })
     }
 
-    pub(super) fn reveal(&self, id: i32, output: &str) -> Result<Spaces> {
+    pub(super) fn reveal(&self, id: i32, output: &str) -> Result<WorkspaceList> {
         let workspaces = self.workspaces()?;
         let workspace = workspaces
             .iter()

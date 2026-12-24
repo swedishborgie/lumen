@@ -161,23 +161,18 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build image (labwc)
+      # The labwc Dockerfile is self-contained (inline planner+builder stages);
+      # the cargo-chef layers are shared across variants via the GHA cache.
+      - name: Build labwc image
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: docker/Dockerfile
+          file: docker/Dockerfile.labwc
           push: false
-          # load: true imports the built image into the local daemon; without
-          # it the build succeeds but stays in the buildx cache and the
-          # subsequent `docker run lumen:e2e` fails with "pull access denied".
           load: true
           tags: lumen:e2e
-          build-args: |
-            DESKTOP=labwc
-          # Shares the cache scope with release.yml; only app code recompiles
-          # after the first warm run.
-          cache-from: type=gha,scope=lumen-docker
-          cache-to: type=gha,scope=lumen-docker,mode=max
+          cache-from: type=gha,scope=lumen-docker-labwc
+          cache-to: type=gha,scope=lumen-docker-labwc,mode=max
 
       - name: Start lumen container (fixture timer mode)
         # E2E_NO_COMPOSITOR=1 launches lumen-e2e-fixture as the only Wayland
@@ -237,3 +232,51 @@ jobs:
           name: lumen-e2e-container-logs
           path: /tmp/lumen-e2e-container.log
           if-no-files-found: ignore
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Desktop-variant smoke tests: build each supported desktop image (labwc, KDE,
+  # Hyprland) and verify the desktop actually comes up. This catches regressions
+  # where a package bump, config change, or base image update silently breaks a
+  # variant that the fixture-based e2e job above does not cover.
+  # ─────────────────────────────────────────────────────────────────────────────
+  docker-variant-smoke:
+    name: Desktop Variant Smoke Tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [labwc, kde, hyprland]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # The shared builder stage compiles lumen once; each variant copies the
+      # binaries out of it. Caching this across runs keeps the smoke tests fast.
+      # Each variant Dockerfile is self-contained (inline planner+builder
+      # stages); cargo-chef layers are shared across variants via the GHA cache,
+      # so this stays fast on rebuilds. SKIP_BUILD=1 tells the smoke script to
+      # skip its own build and just run + verify the already-tagged image.
+      - name: Build ${{ matrix.variant }} image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: >-
+            ${{ matrix.variant == 'labwc' && 'docker/Dockerfile.labwc' ||
+                matrix.variant == 'kde' && 'docker/Dockerfile.kde' ||
+                'docker/Dockerfile.hyprland' }}
+          push: false
+          load: true
+          tags: lumen:${{ matrix.variant }}
+          cache-from: type=gha,scope=lumen-docker-${{ matrix.variant }}
+          cache-to: type=gha,scope=lumen-docker-${{ matrix.variant }},mode=max
+
+      - name: Smoke test ${{ matrix.variant }} variant
+        env:
+          CONTAINER_CMD: docker
+          SKIP_BUILD: 1
+        run: |
+          chmod +x docker/smoke-test.sh
+          ./docker/smoke-test.sh "${{ matrix.variant }}"

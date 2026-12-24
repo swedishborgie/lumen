@@ -11,10 +11,9 @@ pub mod metrics;
 pub mod server;
 pub mod signaling;
 pub mod types;
+pub mod workspaces;
 
 pub use desktop_access::{BrowserOrigin, DesktopAccess};
 pub use server::WebServer;
-pub use types::{
-    AuthConfig, IceServerConfig, ServerCapabilities, WebServerConfig, Workspace, WorkspaceList,
-    WorkspaceRequest,
-};
+pub use types::{AuthConfig, IceServerConfig, ServerCapabilities, WebServerConfig};
+pub use workspaces::{Workspace, WorkspaceList, WorkspaceRequest};

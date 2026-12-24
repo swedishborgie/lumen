@@ -120,6 +120,7 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           slug: swedishborgie/lumen
           files: codecov.json
+          flags: unit
           fail_ci_if_error: false
 
       - name: Unit tests
@@ -283,8 +284,10 @@ jobs:
   #      write a .profraw when it exits.
   #   3. Run the e2e suite against it in LUMEN_E2E_MODE=direct — side commands
   #      (pw-play, fixture event log) run on this machine instead of via docker.
-  #   4. Stop lumen gracefully so its profraw flushes, then `cargo llvm-cov
-  #      report --workspace` merges every profraw and prints combined coverage.
+  #   4. Stop lumen gracefully so its profraw flushes, then merge every profraw
+  #      with llvm-profdata and report with llvm-cov directly (cargo-llvm-cov's
+  #      `report` only passes test-harness objects, which would drop the daemon's
+  #      profile; we include the real instrumented binaries as objects too).
   #
   # The runner has no GPU; lumen falls back to the CPU/Pixman render path,
   # which is exactly what we want covered here. Two e2e tests are expected to
@@ -406,8 +409,8 @@ jobs:
           XDG_RUNTIME_DIR: /run/user/1000
         run: cargo test -p lumen-e2e --test e2e -- --ignored --nocapture --test-threads=1
 
-      # Step 4: stop lumen gracefully so its profraw flushes, then report.
-      - name: Stop lumen and merge coverage
+      # Step 4: stop lumen gracefully so its profraw flushes.
+      - name: Stop lumen and flush profiles
         env:
           XDG_RUNTIME_DIR: /run/user/1000
         run: |
@@ -416,30 +419,88 @@ jobs:
           sleep 5
           pkill -f 'target/debug/lumen-e2e-fixture' || true
           ls -la target/e2e-cov-*.profraw 2>/dev/null || echo "no e2e profraws found"
-          # cargo-llvm-cov's report reads profraws from its own target dir;
-          # copy the daemon's profiles there so they merge with the unit run.
-          cp target/e2e-cov-*.profraw target/llvm-cov-target/ 2>/dev/null || true
-          ls target/llvm-cov-target/*.profraw 2>/dev/null | wc -l
 
-      - name: Combined coverage report
-        run: cargo llvm-cov report --workspace --ignore-filename-regex 'lumen-e2e|lumen-e2e-fixture' --summary-only --fail-under-regions 38
+      # Step 5: merge unit + e2e profiles and report with llvm-cov directly.
+      # cargo-llvm-cov's `report` only passes test-harness objects, so the
+      # daemon's profile (which attributes to the real target/debug/lumen
+      # binary) would never be counted. We invoke llvm-cov ourselves with
+      # BOTH the real instrumented binaries and the test harnesses as objects.
+      - name: Resolve LLVM tools
+        id: llvm-tools
+        run: |
+          # cargo-llvm-cov bundles llvm-cov/llvm-profdata; prefer those if
+          # present, else fall back to the apt-installed versioned tools.
+          CLIV=$(command -v llvm-cov || ls /usr/lib/llvm-*/bin/llvm-cov 2>/dev/null | sort -V | tail -1)
+          PLIV=$(command -v llvm-profdata || ls /usr/lib/llvm-*/bin/llvm-profdata 2>/dev/null | sort -V | tail -1)
+          echo "llvm_cov=$CLIV" >> "$GITHUB_OUTPUT"
+          echo "llvm_profdata=$PLIV" >> "$GITHUB_OUTPUT"
+          echo "using llvm-cov=$CLIV llvm-profdata=$PLIV"
+
+      - name: Combined coverage report + gate
+        env:
+          LLVM_COV: ${{ steps.llvm-tools.outputs.llvm_cov }}
+          LLVM_PROFDATA: ${{ steps.llvm-tools.outputs.llvm_profdata }}
+        run: |
+          set -euo pipefail
+          # Merge every profraw: unit-test harnesses + the instrumented daemon.
+          "$LLVM_PROFDATA" merge -sparse \
+            target/llvm-cov-target/*.profraw \
+            target/e2e-cov-*.profraw \
+            -o target/combined.profdata
+
+          # Object set: the real instrumented binaries (daemon coverage) plus
+          # every test harness (unit coverage). Ignore rustc, dependency
+          # sources, build-script output, and the e2e harness crates.
+          OBJECTS=(target/debug/lumen target/debug/lumen-e2e-fixture)
+          for f in target/llvm-cov-target/debug/deps/*-[0-9a-f]*; do
+            case "$f" in *.d) ;; *) OBJECTS+=("$f") ;; esac
+          done
+
+          IGNORE='(^|/)(rustc|\.cargo|\.rustup|registry|checkouts|toolchains)(/|$)|lumen-e2e|/build/[^/]+/out/'
+
+          "$LLVM_COV" report "${OBJECTS[@]}" \
+            -instr-profile=target/combined.profdata \
+            --ignore-filename-regex "$IGNORE" \
+            --summary-only | tee combined-summary.txt
+
+          # Regression gate on the combined region coverage. Set below the
+          # unit-only baseline (36%) because this is the first run using the
+          # corrected merge (real binaries as objects); ratchet up once the
+          # honest combined number is established.
+          REGIONS=$(awk '/^TOTAL/ {print $4}' combined-summary.txt | tr -d '%')
+          echo "combined region coverage: ${REGIONS}%"
+          if awk "BEGIN {exit !($REGIONS < 30)}"; then
+            echo "::error::combined region coverage ${REGIONS}% is below the 30% gate"
+            exit 1
+          fi
 
       - name: Export combined coverage for Codecov
-        # Upload the unit+e2e merged profile so Codecov reflects the true
-        # coverage of shipped code, not just the unit-test subset.
+        env:
+          LLVM_COV: ${{ steps.llvm-tools.outputs.llvm_cov }}
+          LLVM_PROFDATA: ${{ steps.llvm-tools.outputs.llvm_profdata }}
         run: |
-          cargo llvm-cov report \
-            --workspace \
-            --ignore-filename-regex 'lumen-e2e|lumen-e2e-fixture' \
-            --codecov \
-            --output-path codecov-combined.json
+          set -euo pipefail
+          OBJECTS=(target/debug/lumen target/debug/lumen-e2e-fixture)
+          for f in target/llvm-cov-target/debug/deps/*-[0-9a-f]*; do
+            case "$f" in *.d) ;; *) OBJECTS+=("$f") ;; esac
+          done
+          # lcov export ignores --ignore-filename-regex, so dump everything
+          # and keep only workspace source records (crates/*/src + src/).
+          "$LLVM_COV" export "${OBJECTS[@]}" \
+            -instr-profile=target/combined.profdata \
+            --format=lcov > raw-combined.info
+          awk '
+            /^SF:/ { keep = ($0 ~ /Projects\/lumen\/(crates|src)\//) }
+            keep { print }
+          ' raw-combined.info > codecov-combined.info
+          echo "codecov records: $(grep -c '^SF:' codecov-combined.info)"
 
       - name: Upload combined coverage to Codecov
         uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           slug: swedishborgie/lumen
-          files: codecov-combined.json
+          files: codecov-combined.info
           flags: e2e
           fail_ci_if_error: false
 
@@ -448,7 +509,9 @@ jobs:
         uses: actions/upload-artifact@v5
         with:
           name: coverage-combined
-          path: target/llvm-cov-target/coverage.jsonl
+          path: |
+            combined-summary.txt
+            codecov-combined.info
           if-no-files-found: ignore
 
   # ─────────────────────────────────────────────────────────────────────────────

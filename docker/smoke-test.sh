@@ -70,8 +70,8 @@ wait_proc() {
 }
 
 # The Rust compile lives in docker/Dockerfile.builder (shared by all variants);
-# build it once, then each variant runtime image copies binaries out of it via a
-# named build context (`lumen-builder=docker-image://lumen-builder:latest`).
+# build it once, then each variant runtime image starts FROM lumen-builder:latest
+# and copies binaries out of it (no registry pull — the image is local).
 # Requires BuildKit (docker buildx or podman >= 4 with BUILDAH_FORMAT/docker).
 ensure_builder() {
     if ! "$CONTAINER_CMD" image exists lumen-builder:latest 2>/dev/null \
@@ -86,11 +86,12 @@ ensure_builder() {
     return 0
 }
 
-# Build a variant runtime image on top of the shared builder.
+# Build a variant runtime image on top of the shared builder. The variant
+# Dockerfile's runtime stage is `FROM lumen-builder:latest`, which resolves
+# against the locally built image (ensure_builder above).
 build_variant() {
     local variant="$1"
     DOCKER_BUILDKIT=1 "$CONTAINER_CMD" build -q \
-        --build-context "lumen-builder=docker-image://lumen-builder:latest" \
         -f "docker/Dockerfile.${variant}" \
         -t "lumen:${variant}" . \
         || { fail "${variant} image build"; return 1; }

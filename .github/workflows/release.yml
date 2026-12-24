@@ -68,8 +68,6 @@ jobs:
           tags: |
             ghcr.io/swedishborgie/lumen:${{ steps.version.outputs.VERSION }}-labwc
             ghcr.io/swedishborgie/lumen:latest-labwc
-          build-contexts: |
-            lumen-builder=docker-image://lumen-builder:latest
 
       - name: Build and push (kde)
         uses: docker/build-push-action@v6
@@ -82,8 +80,6 @@ jobs:
             ghcr.io/swedishborgie/lumen:latest
             ghcr.io/swedishborgie/lumen:${{ steps.version.outputs.VERSION }}-kde
             ghcr.io/swedishborgie/lumen:latest-kde
-          build-contexts: |
-            lumen-builder=docker-image://lumen-builder:latest
 
   # ─────────────────────────────────────────────────────────────────────────────
   # Build the .deb package and attach it to the GitHub Release.

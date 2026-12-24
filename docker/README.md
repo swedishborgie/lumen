@@ -26,9 +26,13 @@ steps (the builder is cached, so only the first pays for the compile):
 
 ```sh
 podman build --target builder -f docker/Dockerfile.builder -t lumen-builder:latest .
-podman build --build-context lumen-builder=docker-image://lumen-builder:latest \
-    -f docker/Dockerfile.labwc -t lumen:labwc .
+podman build -f docker/Dockerfile.labwc -t lumen:labwc .
 ```
+
+Each variant's runtime stage is `FROM lumen-builder:latest`, so the binaries are
+copied out of the locally built builder image — no registry pull, no second
+Rust compile. The builder image must exist before building a variant (the two
+steps above do that; `docker/smoke-test.sh` automates both).
 
 `docker/smoke-test.sh` does both steps for you. The cargo-chef dependency layer
 is keyed on `Cargo.lock`, so the expensive compile happens once per lockfile

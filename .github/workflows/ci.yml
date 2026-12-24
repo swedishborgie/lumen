@@ -163,8 +163,8 @@ jobs:
           cache-from: type=gha,scope=lumen-docker-builder
           cache-to: type=gha,scope=lumen-docker-builder,mode=max
 
-      # The labwc runtime image assembles on top of the shared builder via a
-      # named build context (no second Rust compile).
+      # The labwc runtime image starts FROM the shared builder image (loaded
+      # into the daemon by the step above), so no second Rust compile.
       - name: Build labwc image
         uses: docker/build-push-action@v6
         with:
@@ -173,8 +173,6 @@ jobs:
           push: false
           load: true
           tags: lumen:e2e
-          build-contexts: |
-            lumen-builder=docker-image://lumen-builder:latest
 
       - name: Start lumen container (fixture timer mode)
         # E2E_NO_COMPOSITOR=1 launches lumen-e2e-fixture as the only Wayland
@@ -540,8 +538,6 @@ jobs:
           push: false
           load: true
           tags: lumen:${{ matrix.variant }}
-          build-contexts: |
-            lumen-builder=docker-image://lumen-builder:latest
 
       - name: Smoke test ${{ matrix.variant }} variant
         env:

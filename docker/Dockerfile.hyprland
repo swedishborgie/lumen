@@ -25,7 +25,13 @@
 #   Or with a dedicated/idle GPU passed through via --device /dev/dri.
 # =============================================================================
 
-FROM docker.io/archlinux:base-20261220.0.641360 AS runtime
+# Build (from the repo root) — two steps; the shared builder must exist first:
+#   podman build --target builder -f docker/Dockerfile.builder -t lumen-builder:latest .
+#   podman build -f docker/Dockerfile.hyprland -t lumen:hyprland .
+# The runtime stage starts FROM the shared builder image, so `COPY --from=
+# lumen-builder` resolves against the locally built image (no registry pull).
+
+FROM lumen-builder:latest AS runtime
 
 ENV LANG=C.UTF-8
 ENV LC_ALL=C.UTF-8

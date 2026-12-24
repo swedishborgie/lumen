@@ -7,11 +7,14 @@
 # docker/Dockerfile.builder (planner + cargo-chef + app build); this file only
 # assembles the runtime image and copies the finished binaries out of it.
 #
-# Build (from the repo root) — one step, builds the shared builder first:
+# Build (from the repo root) — two steps; the shared builder must exist first:
+#   podman build --target builder -f docker/Dockerfile.builder -t lumen-builder:latest .
 #   podman build -f docker/Dockerfile.labwc -t lumen:labwc .
+# The runtime stage starts FROM the shared builder image, so `COPY --from=
+# lumen-builder` resolves against the locally built image (no registry pull).
 # =============================================================================
 
-FROM docker.io/ubuntu:26.04 AS runtime
+FROM lumen-builder:latest AS runtime
 
 ENV DEBIAN_FRONTEND=noninteractive
 

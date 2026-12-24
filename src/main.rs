@@ -29,6 +29,7 @@ async fn main() -> Result<()> {
     // Rustls requires an explicit CryptoProvider when multiple backends (ring,
     // aws-lc-rs) are present in the dependency tree.  Install ring as the default
     // before any TLS code runs.
+    #[allow(deprecated)]
     rustls::crypto::ring::default_provider()
         .install_default()
         .expect("Failed to install rustls ring CryptoProvider");

@@ -1,0 +1,10 @@
+# Workspace-level cargo configuration.
+#
+# The `cov` alias runs the coverage measurement used in CI and locally, with
+# the end-to-end test harnesses excluded from the report. Those crates are pure
+# test infrastructure (a headless WebRTC client and a fixture Wayland app that
+# only runs inside the docker labwc container) — including them would drag the
+# denominator down with code that is never exercised by `cargo test`.
+
+[alias]
+cov = "llvm-cov --workspace --exclude-from-report lumen-e2e --exclude-from-report lumen-e2e-fixture --summary-only"

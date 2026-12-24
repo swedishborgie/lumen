@@ -98,7 +98,11 @@ jobs:
         # baseline. Raise the threshold as tests are added; the long-term goal
         # is 85%. Hardware-bound paths (VA-API, PipeWire, Wayland handlers)
         # cap the realistic ceiling well below 100%.
-        run: cargo llvm-cov --workspace --summary-only --fail-under-regions 33
+        #
+        # The e2e harness crates (lumen-e2e, lumen-e2e-fixture) are excluded
+        # from the report — they are test infrastructure, not shipped code.
+        # See .cargo/config.toml for the `cov` alias.
+        run: cargo cov --fail-under-regions 34
 
       - name: Unit tests
         run: cargo test --workspace

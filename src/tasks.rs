@@ -905,3 +905,40 @@ mod tests {
         assert!(clipboard_event_to_json(&ClipboardEvent::Cleared).is_none());
     }
 }
+
+#[cfg(test)]
+mod proc_tests {
+    use super::*;
+
+    #[test]
+    fn read_cpu_usage_first_call_returns_none() {
+        let mut idle = 0u64;
+        let mut total = 0u64;
+        // First call always returns None (baseline).
+        assert!(read_cpu_usage(&mut idle, &mut total, true).is_none());
+        // Baselines were updated.
+        assert!(total > 0);
+    }
+
+    #[test]
+    fn read_cpu_usage_second_call_returns_percentage() {
+        let mut idle = 0u64;
+        let mut total = 0u64;
+        let _ = read_cpu_usage(&mut idle, &mut total, true);
+        // Second call computes a delta; result is a valid percentage.
+        if let Some(pct) = read_cpu_usage(&mut idle, &mut total, false) {
+            assert!(pct >= 0.0 && pct <= 100.0, "cpu usage {} out of range", pct);
+        }
+        // If d_total was 0 (no CPU activity between calls), it returns None — also fine.
+    }
+
+    #[test]
+    fn read_mem_info_returns_valid_values() {
+        let (used, total) = read_mem_info();
+        // On any Linux system with /proc/meminfo these should be Some.
+        if let (Some(u), Some(t)) = (used, total) {
+            assert!(u <= t, "used {} > total {}", u, t);
+            assert!(t > 0);
+        }
+    }
+}

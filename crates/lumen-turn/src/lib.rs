@@ -203,3 +203,27 @@ impl AuthHandler for StaticAuthHandler {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turn_server_config_defaults() {
+        let cfg = TurnServerConfig::default();
+        assert_eq!(cfg.listen_port, 3478);
+        assert!(!cfg.tcp);
+        assert_eq!(cfg.min_relay_port, 50000);
+        assert_eq!(cfg.max_relay_port, 50010);
+        // Credentials must be supplied by the caller.
+        assert!(cfg.username.is_empty());
+        assert!(cfg.password.is_empty());
+    }
+
+    #[test]
+    fn turn_server_config_relay_range_is_ordered() {
+        // Sanity: the default relay range is valid (min <= max).
+        let cfg = TurnServerConfig::default();
+        assert!(cfg.min_relay_port <= cfg.max_relay_port);
+    }
+}

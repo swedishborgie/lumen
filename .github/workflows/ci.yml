@@ -306,8 +306,10 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      # Same system deps as the unit job, plus pipewire/wireplumber/pw-tools so
-      # the audio path and pw-play side command work on the runner itself.
+      # Same system deps as the unit job, plus a PipeWire stack so the audio
+      # path and the pw-play side command work on the runner itself. On Ubuntu
+      # the PipeWire CLI tools (pw-play/pw-cli) ship inside pipewire-bin and
+      # the session manager in wireplumber; there is no separate pw-tools package.
       - name: Install system dependencies
         run: |
           sudo apt-get update
@@ -321,7 +323,7 @@ jobs:
             libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
             libavdevice-dev libswscale-dev libswresample-dev \
             libpam0g-dev libssl-dev \
-            ffmpeg pipewire wireplumber pipewire-pulse pw-tools dbus-x11
+            ffmpeg pipewire pipewire-bin pipewire-pulse wireplumber dbus-x11
 
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@v2

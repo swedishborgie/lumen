@@ -1,5 +1,9 @@
 # Mirror .gitignore
 /target
+# ...except the release binaries exported by Dockerfile.builder's `binaries`
+# stage, which the Arch-based hyprland variant COPYs from the build context.
+!/target/lumen
+!/target/lumen-e2e-fixture
 external
 secret.env
 

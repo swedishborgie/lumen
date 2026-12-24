@@ -70,9 +70,10 @@ wait_proc() {
 }
 
 # The Rust compile lives in docker/Dockerfile.builder (shared by all variants);
-# build it once, then each variant runtime image starts FROM lumen-builder:latest
-# and copies binaries out of it (no registry pull — the image is local).
-# Requires BuildKit (docker buildx or podman >= 4 with BUILDAH_FORMAT/docker).
+# build it once. The labwc/kde runtime images start FROM lumen-builder:latest
+# and copy binaries out of it; the Arch-based hyprland image instead copies the
+# binaries exported flat into ./target by export_binaries (no registry pull —
+# everything is local). Requires BuildKit (docker buildx or podman >= 4).
 ensure_builder() {
     if ! "$CONTAINER_CMD" image exists lumen-builder:latest 2>/dev/null \
         && ! "$CONTAINER_CMD" images -q lumen-builder:latest 2>/dev/null | grep -q .; then
@@ -86,9 +87,23 @@ ensure_builder() {
     return 0
 }
 
-# Build a variant runtime image on top of the shared builder. The variant
-# Dockerfile's runtime stage is `FROM lumen-builder:latest`, which resolves
-# against the locally built image (ensure_builder above).
+# Export the release binaries flat into ./target for the hyprland variant. Uses
+# the dedicated `binaries` scratch stage, which holds only the two binaries.
+export_binaries() {
+    if [ ! -x target/lumen ] || [ ! -x target/lumen-e2e-fixture ]; then
+        log "exporting release binaries to ./target"
+        DOCKER_BUILDKIT=1 "$CONTAINER_CMD" build -q \
+            --target binaries \
+            --output type=local,dest=target \
+            -f docker/Dockerfile.builder . \
+            || { fail "binary export"; return 1; }
+    fi
+    return 0
+}
+
+# Build a variant runtime image on top of the shared builder. labwc/kde start
+# FROM lumen-builder:latest (resolved against the local image); hyprland stays
+# on an Arch base and COPYs the binaries exported by export_binaries.
 build_variant() {
     local variant="$1"
     DOCKER_BUILDKIT=1 "$CONTAINER_CMD" build -q \
@@ -139,6 +154,7 @@ smoke_hyprland() {
     log "Hyprland variant"
     if [ "${SKIP_BUILD:-0}" != "1" ]; then
         ensure_builder || return
+        export_binaries || return
         build_variant hyprland || return
     fi
 

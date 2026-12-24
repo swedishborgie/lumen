@@ -25,13 +25,16 @@
 #   Or with a dedicated/idle GPU passed through via --device /dev/dri.
 # =============================================================================
 
-# Build (from the repo root) — two steps; the shared builder must exist first:
+# Build (from the repo root) — the shared builder must exist and its binaries
+# exported to ./target first (see docker/smoke-test.sh / ci.yml):
 #   podman build --target builder -f docker/Dockerfile.builder -t lumen-builder:latest .
 #   podman build -f docker/Dockerfile.hyprland -t lumen:hyprland .
-# The runtime stage starts FROM the shared builder image, so `COPY --from=
-# lumen-builder` resolves against the locally built image (no registry pull).
+# Unlike the labwc/kde variants, this one stays on an Arch base (hyprland is
+# packaged for Arch), so it cannot start FROM the Ubuntu builder image. The
+# finished binaries are copied in from the build context (./target/release),
+# which the builder step exports — no registry pull involved.
 
-FROM lumen-builder:latest AS runtime
+FROM docker.io/archlinux:base-20261220.0.641360 AS runtime
 
 ENV LANG=C.UTF-8
 ENV LC_ALL=C.UTF-8
@@ -73,8 +76,11 @@ RUN useradd -m -s /bin/bash -G render,video user \
     && rm -f /tmp/hyprland.lua \
     && chown -R user:user /home/user
 
-# ── lumen binaries + entrypoint from the shared builder image ────────────────
-COPY --from=lumen-builder /build/target/release/lumen /usr/local/bin/lumen
+# ── lumen binaries + entrypoint ─────────────────────────────────────────────
+# The shared builder step exports the compiled binaries flat into ./target in
+# the build context (see ci.yml / smoke-test.sh), so a plain COPY works here —
+# no registry pull and no named-context image resolution needed.
+COPY target/lumen /usr/local/bin/lumen
 COPY docker/hyprland/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 

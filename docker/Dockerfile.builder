@@ -151,3 +151,13 @@ ENV LUMEN_VERSION=$LUMEN_VERSION
 RUN cargo fmt --all --check
 
 RUN cargo build --release -p lumen --bin lumen && cargo build --release -p lumen-e2e-fixture --bin lumen-e2e-fixture
+
+# ── Stage: flat binary export ───────────────────────────────────────────────
+# A from-scratch stage that holds ONLY the two release binaries, so a buildx
+# `type=local` export of THIS target writes them flat (./lumen,
+# ./lumen-e2e-fixture) instead of mirroring the whole /build tree. The Arch
+# -based hyprland variant copies from there; the Ubuntu variants keep using
+# COPY --from=lumen-builder against the loaded image.
+FROM scratch AS binaries
+COPY --from=builder /build/target/release/lumen /lumen
+COPY --from=builder /build/target/release/lumen-e2e-fixture /lumen-e2e-fixture

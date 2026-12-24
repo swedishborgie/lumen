@@ -527,10 +527,11 @@ jobs:
 
       # Build the shared builder image once per variant job (the three matrix
       # legs run in parallel, each on its own runner, so each needs its own;
-      # they all hit the same warm GHA cache scope). Each variant Dockerfile's
-      # runtime stage starts FROM this image, so there is no second Rust
-      # compile. SKIP_BUILD=1 tells the smoke script to skip its own
-      # build and just run + verify the already-tagged image.
+      # they all hit the same warm GHA cache scope). The labwc/kde runtime
+      # stages start FROM this image; hyprland stays on an Arch base and copies
+      # the binaries exported to ./target below. Either way there is no second
+      # Rust compile. SKIP_BUILD=1 tells the smoke script to skip its own build
+      # and just run + verify the already-tagged image.
       - name: Build shared builder image
         uses: docker/build-push-action@v6
         with:
@@ -542,6 +543,21 @@ jobs:
           tags: lumen-builder:latest
           cache-from: type=gha,scope=lumen-docker-builder
           cache-to: type=gha,scope=lumen-docker-builder,mode=max
+
+      # Export the two release binaries flat into ./target for the Arch-based
+      # hyprland variant, which cannot start FROM an Ubuntu image. The dedicated
+      # `binaries` scratch stage holds only the binaries, so the local export
+      # writes them as ./target/lumen and ./target/lumen-e2e-fixture. This is a
+      # no-op re-export when the builder layers are already warm above.
+      - name: Export release binaries for hyprland
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.builder
+          target: binaries
+          push: false
+          outputs: type=local,dest=target
+          cache-from: type=gha,scope=lumen-docker-builder
 
       - name: Build ${{ matrix.variant }} image
         uses: docker/build-push-action@v6

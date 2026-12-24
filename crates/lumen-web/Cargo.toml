@@ -17,7 +17,10 @@ rust-embed  = { version = "8", features = ["mime-guess"] }
 url         = "2"
 
 # Authentication
-pam            = "0.8"
+# pam-client2 is the maintained fork of the dead `pam` crate (last release
+# 2023-11, pulls unmaintained `users` → RUSTSEC-2025-0040). default-features
+# off drops the CLI conversation handler (rpassword) we don't need.
+pam-client2   = { version = "0.5", default-features = false }
 subtle         = "2"
 openidconnect  = { version = "4", features = ["reqwest"] }
 cookie         = "0.18"
@@ -33,16 +36,6 @@ base64      = { workspace = true }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
-
-[build-dependencies]
-# Force bindgen 0.69's `runtime` feature on for this crate's dependency graph.
-# pam-sys (via the `pam` dep) uses bindgen 0.69 without `runtime`, but clang-sys
-# is compiled in runtime mode globally (ffmpeg-sys-next/pipewire enable it via
-# bindgen 0.72/0.73). Without this, pam-sys's build script panics because
-# clang-sys expects an explicit load() call that bindgen 0.69 only makes when
-# its own `runtime` feature is enabled. The root crate has the same trick for
-# whole-workspace builds; this makes `-p lumen-web` builds work too.
-bindgen = { version = "0.69", features = ["runtime"], default-features = false }
 
 [lints]
 workspace = true

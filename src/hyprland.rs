@@ -202,7 +202,7 @@ impl Buffer {
             packed.extend_from_slice(&self.bytes[start..start + row_bytes]);
         }
         if matches!(format, wl_shm::Format::Xbgr8888 | wl_shm::Format::Abgr8888) {
-            for pixel in packed.chunks_exact_mut(4) {
+            for pixel in packed.as_chunks_mut::<4>().0 {
                 pixel.swap(0, 2);
             }
         }

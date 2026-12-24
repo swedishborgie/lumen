@@ -38,7 +38,7 @@ pub fn render_and_capture(state: &mut AppState, damage_tracker: &mut OutputDamag
     };
 
     let window_count = state.space.elements().count();
-    if state.frame_counter % 150 == 0 {
+    if state.frame_counter.is_multiple_of(150) {
         tracing::debug!(window_count, "Rendering frame");
     }
 
@@ -124,10 +124,7 @@ fn render_gles(
     height: u32,
 ) -> Option<RenderElementStates> {
     // Take the renderer out of state so we can also borrow state.space simultaneously.
-    let mut renderer = match state.gles_renderer.take() {
-        Some(r) => r,
-        None => return None,
-    };
+    let mut renderer = state.gles_renderer.take()?;
 
     let elements = match collect_elements_gles(&mut renderer, &state.space, output) {
         Some(e) => e,
@@ -242,10 +239,7 @@ fn render_pixman(
     width: u32,
     height: u32,
 ) -> Option<RenderElementStates> {
-    let mut renderer = match state.pixman_renderer.take() {
-        Some(r) => r,
-        None => return None,
-    };
+    let mut renderer = state.pixman_renderer.take()?;
 
     let elements = match collect_elements_pixman(&mut renderer, &state.space, output) {
         Some(e) => e,
@@ -302,7 +296,7 @@ fn render_pixman(
     match render_result {
         Ok(result) => {
             // Log element count and first pixel to diagnose black frames.
-            if state.frame_counter % 150 == 0 {
+            if state.frame_counter.is_multiple_of(150) {
                 let first_pixel = if state.frame_buffer.len() >= 4 {
                     format!(
                         "BGRA({},{},{},{})",

@@ -73,7 +73,7 @@ impl PipeWireSink {
         let thread = std::thread::Builder::new()
             .name("lumen-pipewire".into())
             .spawn(move || {
-                if let Err(e) = run_pw_thread(sample_rate, channels, pcm_tx, ctrl_rx, ready_tx) {
+                if let Err(e) = run_pw_thread(sample_rate, channels, pcm_tx, ctrl_rx, &ready_tx) {
                     tracing::error!("PipeWire thread exited with error: {e:#}");
                 }
             })
@@ -125,7 +125,7 @@ fn run_pw_thread(
     channels: u8,
     pcm_tx: mpsc::SyncSender<PcmFrame>,
     ctrl_rx: pw::channel::Receiver<ControlMsg>,
-    ready_tx: mpsc::Sender<Result<()>>,
+    ready_tx: &mpsc::Sender<Result<()>>,
 ) -> Result<()> {
     pw::init();
 
@@ -195,33 +195,34 @@ fn run_pw_thread(
                 let listener = meta_obj
                     .add_listener_local()
                     .property(move |subject, key, _type_, value| {
-                        if subject == 0 && key == Some("default.audio.sink") {
-                            if orig.borrow().is_none() {
-                                let saved = value.map(str::to_owned);
-                                tracing::debug!(
-                                    saved = ?saved,
-                                    "Saved original default audio sink"
-                                );
-                                *orig.borrow_mut() = saved;
+                        if subject == 0
+                            && key == Some("default.audio.sink")
+                            && orig.borrow().is_none()
+                        {
+                            let saved = value.map(str::to_owned);
+                            tracing::debug!(
+                                saved = ?saved,
+                                "Saved original default audio sink"
+                            );
+                            *orig.borrow_mut() = saved;
 
-                                // Apply any activation that arrived before the
-                                // metadata object (and its current properties)
-                                // were ready.  We do this here rather than in
-                                // the registry global callback so the original
-                                // is always captured before we overwrite it.
-                                if *pending_for_prop.borrow() {
-                                    *pending_for_prop.borrow_mut() = false;
-                                    if let Some(m) = meta_for_prop.borrow().as_ref() {
-                                        tracing::info!(
-                                            "Setting default audio sink → lumen_capture (deferred)"
-                                        );
-                                        m.set_property(
-                                            0,
-                                            "default.audio.sink",
-                                            Some("Spa:String:JSON"),
-                                            Some("{ \"name\": \"lumen_capture\" }"),
-                                        );
-                                    }
+                            // Apply any activation that arrived before the
+                            // metadata object (and its current properties)
+                            // were ready.  We do this here rather than in
+                            // the registry global callback so the original
+                            // is always captured before we overwrite it.
+                            if *pending_for_prop.borrow() {
+                                *pending_for_prop.borrow_mut() = false;
+                                if let Some(m) = meta_for_prop.borrow().as_ref() {
+                                    tracing::info!(
+                                        "Setting default audio sink → lumen_capture (deferred)"
+                                    );
+                                    m.set_property(
+                                        0,
+                                        "default.audio.sink",
+                                        Some("Spa:String:JSON"),
+                                        Some("{ \"name\": \"lumen_capture\" }"),
+                                    );
                                 }
                             }
                         }
@@ -283,7 +284,7 @@ fn run_pw_thread(
             let Some(raw) = data.data() else { return };
             let n_samples = n_bytes / std::mem::size_of::<f32>();
             let mut samples = Vec::with_capacity(n_samples);
-            for chunk in raw[..n_bytes].chunks_exact(4) {
+            for chunk in raw[..n_bytes].as_chunks::<4>().0 {
                 samples.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
             }
             if pcm_tx.try_send(PcmFrame { samples }).is_err() {

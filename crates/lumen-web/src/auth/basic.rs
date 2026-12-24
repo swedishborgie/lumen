@@ -72,19 +72,22 @@ fn pam_validate(username: &str, password: &str) -> bool {
     // Administrators who need a custom policy can create /etc/pam.d/lumen and set
     // LUMEN_AUTH_PAM_SERVICE=lumen (or change this constant).
     const PAM_SERVICE: &str = "sshd";
-    match pam::Client::with_password(PAM_SERVICE) {
-        Ok(mut auth) => {
-            auth.conversation_mut().set_credentials(username, password);
-            match auth.authenticate() {
-                Ok(()) => true,
-                Err(e) => {
-                    tracing::debug!("PAM authentication failed: {e}");
-                    false
-                }
-            }
-        }
+
+    // Non-interactive conversation handler seeded with the submitted credentials.
+    let conversation = pam_client2::conv_mock::Conversation::with_credentials(username, password);
+
+    let mut context = match pam_client2::Context::new(PAM_SERVICE, None, conversation) {
+        Ok(ctx) => ctx,
         Err(e) => {
             tracing::warn!("PAM init error (service={PAM_SERVICE}): {e}");
+            return false;
+        }
+    };
+
+    match context.authenticate(pam_client2::Flag::NONE) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::debug!("PAM authentication failed: {e}");
             false
         }
     }

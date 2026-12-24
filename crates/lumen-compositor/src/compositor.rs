@@ -448,16 +448,15 @@ impl Compositor {
             state.bridge_write_tx = Some(bridge_write_tx);
             let clipboard_tx = self.clipboard_tx.clone();
             let clipboard_sent_text = Arc::clone(&state.clipboard_sent_text);
-            // The compositor runs on a bare std::thread (no Tokio runtime), so we
-            // spawn a plain OS thread rather than tokio::task::spawn_blocking.
+            // Move the owned display name into the thread; `run` borrows it.
             std::thread::Builder::new()
                 .name("clipboard-bridge".into())
                 .spawn(move || {
                     crate::clipboard_bridge::run(
-                        inner_display,
-                        clipboard_tx,
-                        clipboard_sent_text,
-                        bridge_write_rx,
+                        &inner_display,
+                        &clipboard_tx,
+                        &clipboard_sent_text,
+                        &bridge_write_rx,
                     );
                 })
                 .expect("Failed to spawn clipboard bridge thread");
@@ -484,7 +483,7 @@ impl Compositor {
 
                 let has_peers = peer_count
                     .as_ref()
-                    .map_or(true, |c| c.load(std::sync::atomic::Ordering::Relaxed) > 0);
+                    .is_none_or(|c| c.load(std::sync::atomic::Ordering::Relaxed) > 0);
 
                 if state.is_capturing && has_peers {
                     // Take damage_tracker out to avoid a simultaneous mutable borrow of `state`.
@@ -541,7 +540,7 @@ impl Compositor {
             // burning CPU on epoll + Wayland bookkeeping 250×/second.
             let has_peers = peer_count_loop
                 .as_ref()
-                .map_or(true, |c| c.load(std::sync::atomic::Ordering::Relaxed) > 0);
+                .is_none_or(|c| c.load(std::sync::atomic::Ordering::Relaxed) > 0);
             let dispatch_timeout = if has_peers {
                 Duration::from_millis(4)
             } else {
@@ -568,7 +567,7 @@ impl Compositor {
 /// Validates dimensions, updates state, rebuilds the offscreen buffer and damage tracker.
 pub(crate) fn apply_resize(state: &mut AppState, w: u32, h: u32) {
     // Reject invalid dimensions (must be positive, even, within a sane limit).
-    if w == 0 || h == 0 || w % 2 != 0 || h % 2 != 0 || w > 4096 || h > 4096 {
+    if w == 0 || h == 0 || !w.is_multiple_of(2) || !h.is_multiple_of(2) || w > 4096 || h > 4096 {
         tracing::warn!("Ignoring invalid resize request {}x{}", w, h);
         return;
     }

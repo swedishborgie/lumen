@@ -346,7 +346,7 @@ mod tests {
                     match UdpSocket::bind(relay_addr).await {
                         Ok(socket) => break Ok::<_, std::io::Error>(socket),
                         Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
-                            tokio::task::yield_now().await
+                            tokio::task::yield_now().await;
                         }
                         Err(error) => break Err(error),
                     }

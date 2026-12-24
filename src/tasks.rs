@@ -97,19 +97,45 @@ pub fn spawn_audio(mut audio_capture: lumen_audio::AudioCapture) {
     });
 }
 
+/// Everything the encoder loop needs, bundled so `spawn_encoder` stays under
+/// the argument-count lint threshold.  All fields are moved into the task.
+pub struct EncoderTask {
+    /// Initial (and fallback) encoder configuration; resizes arrive via `enc_resize_rx`.
+    pub config: lumen_encode::EncoderConfig,
+    /// Source of captured frames from the compositor.
+    pub frame_rx: broadcast::Receiver<lumen_compositor::CapturedFrame>,
+    /// Broadcast channel for encoded frames (one-to-many to WebRTC sessions).
+    pub encoded_tx: broadcast::Sender<Arc<lumen_encode::EncodedFrame>>,
+    /// Lock-free "force a keyframe" flag; set by the web layer, cleared here.
+    pub keyframe_flag: Arc<AtomicBool>,
+    /// One-to-one channel carrying `(width, height)` resize requests.
+    pub enc_resize_rx: std::sync::mpsc::Receiver<(u32, u32)>,
+    /// Lock-free connected-peer count; encoding is skipped while it reads zero.
+    pub peer_count: Arc<AtomicUsize>,
+    /// Optional watch channel pushing encoder metrics to the web layer.
+    pub metrics_tx: Option<tokio::sync::watch::Sender<lumen_web::metrics::EncoderMetrics>>,
+    /// Watch channel for codec selection changes (`"h264"` etc.).
+    pub codec_rx: tokio::sync::watch::Receiver<String>,
+    /// Watch channel for target FPS changes.
+    pub fps_rx: tokio::sync::watch::Receiver<f64>,
+    /// When true, track the incoming frame's dimensions instead of `config`.
+    pub follow_capture_size: bool,
+}
+
 /// Spawn the encoder loop on a blocking task.
-pub fn spawn_encoder(
-    encoder_config: lumen_encode::EncoderConfig,
-    frame_rx: broadcast::Receiver<lumen_compositor::CapturedFrame>,
-    encoded_tx: broadcast::Sender<Arc<lumen_encode::EncodedFrame>>,
-    keyframe_flag: Arc<AtomicBool>,
-    enc_resize_rx: std::sync::mpsc::Receiver<(u32, u32)>,
-    peer_count: Arc<AtomicUsize>,
-    metrics_tx: Option<tokio::sync::watch::Sender<lumen_web::metrics::EncoderMetrics>>,
-    mut codec_rx: tokio::sync::watch::Receiver<String>,
-    mut fps_rx: tokio::sync::watch::Receiver<f64>,
-    follow_capture_size: bool,
-) {
+pub fn spawn_encoder(task: EncoderTask) {
+    let EncoderTask {
+        config: encoder_config,
+        frame_rx,
+        encoded_tx,
+        keyframe_flag,
+        enc_resize_rx,
+        peer_count,
+        metrics_tx,
+        mut codec_rx,
+        mut fps_rx,
+        follow_capture_size,
+    } = task;
     tokio::task::spawn_blocking(move || {
         let mut current_config = encoder_config.clone();
         let mut encoder = match lumen_encode::create_encoder(&current_config) {
@@ -192,7 +218,7 @@ pub fn spawn_encoder(
             if encoded_count == 0 {
                 if let Some(t0) = first_frame_at {
                     if t0.elapsed() > std::time::Duration::from_secs(3)
-                        && diag_since_first % 15 == 0
+                        && diag_since_first.is_multiple_of(15)
                     {
                         diag_since_first += 1;
                         tracing::warn!(
@@ -233,7 +259,7 @@ pub fn spawn_encoder(
                         }
                     }
                 } else {
-                    if frame_drops % 30 == 0 {
+                    if frame_drops.is_multiple_of(30) {
                         tracing::warn!(
                             got = format!("{}x{}", frame.width, frame.height),
                             want = format!("{}x{}", encoder_width, encoder_height),
@@ -252,18 +278,25 @@ pub fn spawn_encoder(
             let encode_start = std::time::Instant::now();
             match encoder.encode(frame) {
                 Ok(Some(ef)) => {
-                    let encode_time_us = encode_start.elapsed().as_micros() as u64;
+                    // Durations are saturating-capped at u64::MAX rather than
+                    // truncating; realistic values are far below the cap anyway.
+                    let encode_time_us =
+                        u64::try_from(encode_start.elapsed().as_micros()).unwrap_or(u64::MAX);
                     encoded_count += 1;
                     if let Some(ref tx) = metrics_tx {
-                        let now_ms = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis() as u64;
+                        let now_ms = u64::try_from(
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_millis(),
+                        )
+                        .unwrap_or(u64::MAX);
                         let _ = tx.send(lumen_web::metrics::EncoderMetrics {
                             timestamp_ms: now_ms,
                             frames_encoded: encoded_count,
                             encode_time_us,
-                            capture_latency_us: capture_latency.as_micros() as u64,
+                            capture_latency_us: u64::try_from(capture_latency.as_micros())
+                                .unwrap_or(u64::MAX),
                             frame_size_bytes: ef.data.len(),
                             keyframe: ef.is_keyframe,
                             dropped_frames: dropped_count,
@@ -464,10 +497,10 @@ pub fn spawn_launch_task(
             // child first, in which case we simply observe that and proceed.
             match child_ref.wait() {
                 Some(s) => {
-                    tracing::info!(cmd = %launch_cmd, status = %s, "Launched client exited; shutting down")
+                    tracing::info!(cmd = %launch_cmd, status = %s, "Launched client exited; shutting down");
                 }
                 None => {
-                    tracing::info!(cmd = %launch_cmd, "Launched client already reaped; shutting down")
+                    tracing::info!(cmd = %launch_cmd, "Launched client already reaped; shutting down");
                 }
             }
             let _ = shutdown_tx.send(());
@@ -622,7 +655,7 @@ pub fn spawn_audio_fanout(
 ///
 /// Distributes each encoded H.264 frame to all active WebRTC sessions.
 pub fn spawn_video_fanout(
-    encoded_tx: broadcast::Sender<Arc<lumen_encode::EncodedFrame>>,
+    encoded_tx: &broadcast::Sender<Arc<lumen_encode::EncodedFrame>>,
     session_manager: Arc<lumen_webrtc::SessionManager>,
 ) {
     let mut encoded_rx = encoded_tx.subscribe();
@@ -641,7 +674,7 @@ pub fn spawn_video_fanout(
                 _ = tokio::time::sleep(std::time::Duration::from_secs(3)) => {
                     // [diag] no encoded frame for 3s while a session exists.
                     if let Some(t) = last_fanout_at {
-                        if session_manager.all_sessions().await.len() > 0 {
+                        if !session_manager.all_sessions().await.is_empty() {
                             tracing::warn!(
                                 secs = t.elapsed().as_secs(),
                                 "[diag] video fanout: no encoded frames for 3s with active session"
@@ -828,7 +861,12 @@ fn read_mem_info() -> (Option<u32>, Option<u32>) {
     match (total_kb, avail_kb) {
         (Some(t), Some(a)) => {
             let used = t.saturating_sub(a);
-            (Some((used / 1024) as u32), Some((t / 1024) as u32))
+            // MB values are far below u32::MAX on any real machine; saturate
+            // rather than truncate so a bogus /proc value can't wrap.
+            (
+                Some(u32::try_from(used / 1024).unwrap_or(u32::MAX)),
+                Some(u32::try_from(t / 1024).unwrap_or(u32::MAX)),
+            )
         }
         _ => (None, None),
     }
@@ -927,7 +965,11 @@ mod proc_tests {
         let _ = read_cpu_usage(&mut idle, &mut total, true);
         // Second call computes a delta; result is a valid percentage.
         if let Some(pct) = read_cpu_usage(&mut idle, &mut total, false) {
-            assert!(pct >= 0.0 && pct <= 100.0, "cpu usage {} out of range", pct);
+            assert!(
+                (0.0..=100.0).contains(&pct),
+                "cpu usage {} out of range",
+                pct
+            );
         }
         // If d_total was 0 (no CPU activity between calls), it returns None — also fine.
     }

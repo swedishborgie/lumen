@@ -344,7 +344,7 @@ impl SelectionHandler for AppState {
                 self.pending_clipboard_mime = preferred
                     .iter()
                     .find(|m| mime_types.contains(&m.to_string()))
-                    .map(|s| s.to_string());
+                    .map(std::string::ToString::to_string);
                 tracing::debug!("pending_clipboard_mime={:?}", self.pending_clipboard_mime);
             }
         }
@@ -672,32 +672,40 @@ fn read_cursor_surface_pixels(
         drop(locked);
 
         // ── Path 1: SHM buffer ───────────────────────────────────────────────
-        let shm_result = with_buffer_contents(&*buf, |ptr, _len, spec| {
-            let width = spec.width as u32;
-            let height = spec.height as u32;
-            let stride = spec.stride as usize;
-            let mut rgba = Vec::with_capacity((width * height * 4) as usize);
-            for row in 0..height as usize {
-                for col in 0..width as usize {
-                    // WL_SHM_FORMAT_ARGB8888 on LE: stored as [B, G, R, A]
-                    let px = unsafe { ptr.add(row * stride + col * 4) };
-                    unsafe {
-                        rgba.push(*px.add(2)); // R
-                        rgba.push(*px.add(1)); // G
-                        rgba.push(*px); // B
-                        rgba.push(*px.add(3)); // A
+        let shm_result = with_buffer_contents(&buf, |ptr, _len, spec| {
+            // Buffer geometry and stride are signed in the protocol; a negative
+            // value is invalid, so signal failure via an empty result instead of
+            // wrapping into huge u32s.
+            let width = u32::try_from(spec.width).unwrap_or(0);
+            let height = u32::try_from(spec.height).unwrap_or(0);
+            let stride = usize::try_from(spec.stride).ok();
+            let mut rgba = Vec::new();
+            if let (Some(stride), true) = (stride, width > 0 && height > 0) {
+                rgba = Vec::with_capacity((width * height * 4) as usize);
+                for row in 0..height as usize {
+                    for col in 0..width as usize {
+                        // WL_SHM_FORMAT_ARGB8888 on LE: stored as [B, G, R, A]
+                        let px = unsafe { ptr.add(row * stride + col * 4) };
+                        unsafe {
+                            rgba.push(*px.add(2)); // R
+                            rgba.push(*px.add(1)); // G
+                            rgba.push(*px); // B
+                            rgba.push(*px.add(3)); // A
+                        }
                     }
                 }
             }
             (width, height, rgba)
         });
-        if let Ok(result) = shm_result {
-            tracing::debug!("cursor read: SHM path ok");
-            return Some(result);
+        if let Ok((width, height, rgba)) = shm_result {
+            if !rgba.is_empty() {
+                tracing::debug!("cursor read: SHM path ok");
+                return Some((width, height, rgba));
+            }
         }
 
         // ── Path 2: DMA-BUF buffer (mmap, linear only) ───────────────────────
-        let dmabuf = match get_dmabuf(&*buf) {
+        let dmabuf = match get_dmabuf(&buf) {
             Ok(d) => d,
             Err(_) => {
                 tracing::debug!("cursor read: not SHM and not DMA-BUF — unknown buffer type");
@@ -713,9 +721,19 @@ fn read_cursor_surface_pixels(
             return None;
         }
 
-        let width = dmabuf.size().w as u32;
-        let height = dmabuf.size().h as u32;
-        let stride = dmabuf.strides().next().unwrap_or(width * 4) as usize;
+        // DMA-BUF geometry is signed; reject non-positive extents rather than
+        // wrapping them into huge u32s.
+        let (width, height) = match (
+            u32::try_from(dmabuf.size().w),
+            u32::try_from(dmabuf.size().h),
+        ) {
+            (Ok(w), Ok(h)) => (w, h),
+            _ => return None,
+        };
+        let stride = match dmabuf.strides().next().map(usize::try_from) {
+            Some(Ok(s)) => s,
+            _ => return None,
+        };
         let fourcc = dmabuf.format().code;
 
         tracing::debug!(
@@ -795,11 +813,18 @@ fn read_cursor_surface_pixels_gpu(
         let locked = state.lock().ok()?;
         let buf = locked.buffer().cloned()?;
         drop(locked);
-        get_dmabuf(&*buf).ok().cloned()
+        get_dmabuf(&buf).ok().cloned()
     })?;
 
-    let width = dmabuf.size().w as u32;
-    let height = dmabuf.size().h as u32;
+    // DMA-BUF geometry is signed; reject non-positive extents rather than
+    // wrapping them into huge u32s.
+    let (width, height) = match (
+        u32::try_from(dmabuf.size().w),
+        u32::try_from(dmabuf.size().h),
+    ) {
+        (Ok(w), Ok(h)) => (w, h),
+        _ => return None,
+    };
     tracing::debug!(
         "cursor GPU readback: importing {width}x{height} DMA-BUF modifier={:?}",
         dmabuf.format().modifier

@@ -144,7 +144,7 @@ impl WebRtcSession {
         // Add explicitly configured reachable IPs (e.g. a tailnet address)
         // as extra host candidates so remote clients can connect directly
         // instead of taking the TURN relay hop.
-        for extra_ip in config.extra_candidate_ips.iter() {
+        for extra_ip in &config.extra_candidate_ips {
             let extra_addr = std::net::SocketAddr::new(*extra_ip, port);
             // Skip loopback, the auto-detected outbound IP, and any IP we
             // already registered (e.g. duplicated in the config).

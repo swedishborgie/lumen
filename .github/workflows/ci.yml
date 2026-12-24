@@ -187,12 +187,15 @@ jobs:
             -e E2E_NO_COMPOSITOR=1 \
             -e E2E_FIXTURE_TIMER=1 \
             lumen:e2e --no-launch-filter
-          # Wait for the signaling endpoint to accept TCP connections.
-          # Retry loop is deliberate: the entrypoint needs time to bring up
-          # PipeWire/DBus and bind :8080 before the check can succeed.
+          # Wait for the signaling endpoint to accept connections. Probe from
+          # the runner host with curl (--network host shares the loopback),
+          # NOT via `docker exec sh -c 'exec 3<>/dev/tcp/...'`: /dev/tcp is a
+          # bash-only feature and Ubuntu's /bin/sh is dash, so that probe can
+          # never succeed. Retry loop is deliberate: the entrypoint needs time
+          # to bring up PipeWire/DBus and bind :8080.
           reachable=0
           for i in $(seq 1 60); do
-            if docker exec lumen-e2e sh -c 'exec 3<>/dev/tcp/127.0.0.1/8080' 2>/dev/null; then
+            if curl -sf -o /dev/null --max-time 2 http://127.0.0.1:8080/; then
               echo "lumen reachable after ${i}s"
               reachable=1
               break
@@ -201,6 +204,7 @@ jobs:
           done
           if [ "$reachable" -ne 1 ]; then
             echo "lumen never became reachable on :8080" >&2
+            docker ps -a --filter name=lumen-e2e
             docker logs lumen-e2e
             exit 1
           fi

@@ -88,6 +88,18 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets
 
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Coverage (regression gate)
+        # Measures region coverage and fails if it drops below the recorded
+        # baseline. Raise the threshold as tests are added; the long-term goal
+        # is 85%. Hardware-bound paths (VA-API, PipeWire, Wayland handlers)
+        # cap the realistic ceiling well below 100%.
+        run: cargo llvm-cov --workspace --summary-only --fail-under-regions 33
+
       - name: Unit tests
         run: cargo test --workspace
 

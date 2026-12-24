@@ -114,7 +114,11 @@ podman run --rm -it --device /dev/dri --network host ghcr.io/swedishborgie/lumen
 podman run --rm -it --device /dev/dri --network host ghcr.io/swedishborgie/lumen:latest-kde
 ```
 
-See [`docker/README.md`](docker/README.md) for full GPU passthrough, gamepad, and networking options.
+See [`docker/README.md`](docker/README.md) for full GPU passthrough, gamepad,
+and networking options. A **Hyprland** desktop image is also available (built
+from source via `docker/Dockerfile.hyprland`) — it runs a Hyprland session to be
+mirrored by [existing-desktop mode](#share-an-existing-desktop-session-experimental)
+rather than streaming a Lumen-managed desktop.
 
 ---
 

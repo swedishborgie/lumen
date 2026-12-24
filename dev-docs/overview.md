@@ -118,6 +118,8 @@ All options can be set via CLI flags or environment variables.
 | `--auth-oauth2-subject`       | `LUMEN_AUTH_OAUTH2_SUBJECT`       | _(required for oauth2)_        | Expected `sub` claim in the validated ID token                                                                          |
 | `--desktop`                   | `LUMEN_DESKTOP`                   | _(none)_                       | Named desktop environment preset: `labwc` or `kde`; sets default launch command and required env vars                   |
 | `--launch`                    | `LUMEN_LAUNCH`                    | _(none)_                       | Shell command to launch as a Wayland client once the compositor is ready (passed to `/bin/sh -c`)                       |
+| `--output`                    | _(none)_                          | _(none)_                       | Experimental: mirror an existing Wayland desktop (named output) instead of launching one; workspace switching needs Hyprland >= 0.55 |
+| `--browser-origin`            | `LUMEN_BROWSER_ORIGIN`            | _(none)_                       | Browser origin allowed to control the live desktop; required with --output unless using SSH loopback |
 | `--tls-cert`                  | `LUMEN_TLS_CERT`                  | _(none)_                       | Path to a PEM-encoded TLS certificate chain (enables HTTPS when combined with `--tls-key`)                              |
 | `--tls-key`                   | `LUMEN_TLS_KEY`                   | _(none)_                       | Path to a PEM-encoded TLS private key (must be provided together with `--tls-cert`)                                     |
 

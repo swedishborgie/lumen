@@ -76,6 +76,30 @@ GPU, a VM, or a CI runner:
 podman run -d --name hypr --device /dev/dri lumen:hyprland
 ```
 
+### Why there is no software-rendering / headless option
+
+Hyprland **cannot** run without either a GPU or a host Wayland session to nest
+into — this is a hard constraint in aquamarine (Hyprland's rendering layer), not
+a configuration gap:
+
+- Every rendering path funnels into a **GBM allocator built on a DRM file
+descriptor** (`CGBMAllocator::create` in aquamarine's `src/allocator/GBM.cpp`).
+  That fd must be a real DRM render node with PRIME export capability.
+- The **DRM backend** needs a physical GPU + a seat (libseat).
+- The **Wayland (nested) backend** still needs a DRM render node: it reads the
+  node name the host compositor advertises via `zwp_linux_dmabuf_v1` and opens
+  it. A headless weston advertises no render node, so nesting into one fails
+  with `CBackend::create() failed!`.
+- The **headless backend** returns fd `-1` and cannot supply the GBM fd either.
+- Mesa's llvmpipe/swrast can do software GL but does not create a `/dev/dri`
+  node; the only way to get a software DRM fd is the `vkms` (Virtual KMS) kernel
+  module, which requires host root or a VM — not available on typical CI runners.
+
+Consequence for CI: `docker/smoke-test.sh` does a **full nested start** when a
+host Wayland session is present, and falls back to a **static image check**
+(builds + binary/entrypoint present) on headless runners. Real Hyprland rendering
+in CI would need a self-hosted GPU runner.
+
 ## Verifying the IPC socket (what the Spaces picker uses)
 
 Hyprland 0.57's socket parser **does not trim trailing newlines** — send

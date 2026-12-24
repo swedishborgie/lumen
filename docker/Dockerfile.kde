@@ -21,7 +21,7 @@
 # ── Stage 1: Planner ──────────────────────────────────────────────────────────
 # Computes a cargo-chef recipe from the workspace manifests. Intentionally
 # minimal — only Rust + cargo-chef, not the full C/C++ library stack.
-FROM docker.io/ubuntu:25.10 AS planner
+FROM docker.io/ubuntu:26.04 AS planner
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -58,7 +58,7 @@ RUN cargo chef prepare --recipe-path recipe.json
 # 2. Compiles all third-party dependencies from the recipe (cached layer;
 #    invalidated only when Cargo.toml / Cargo.lock changes).
 # 3. Compiles the application code on top (fast; re-runs on source changes).
-FROM docker.io/ubuntu:25.10 AS builder
+FROM docker.io/ubuntu:26.04 AS builder
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -117,7 +117,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # ── Rust toolchain ─────────────────────────────────────────────────────────────
 # Pinned (not `stable`) so the fmt gate matches .github/workflows/ci.yml;
 # floating toolchains can reformat differently across rustc releases.
-RUN curl https://sh.rustup.rs -sSf | sh -s -- -y --default-toolchain 1.93.0 --profile minimal
+RUN curl https://sh.rustup.rs -sSf | sh -s -- -y --default-toolchain 1.98.0 --profile minimal
 ENV PATH="/root/.cargo/bin:${PATH}"
 
 # rustfmt: the build doubles as the formatting gate for release builds too,
@@ -155,13 +155,13 @@ ENV LUMEN_VERSION=$LUMEN_VERSION
 RUN cargo fmt --all --check
 
 RUN cargo build --release -p lumen --bin lumen && cargo build --release -p lumen-e2e-fixture --bin lumen-e2e-fixture
-FROM docker.io/ubuntu:25.10 AS runtime
+FROM docker.io/ubuntu:26.04 AS runtime
 
 ENV DEBIAN_FRONTEND=noninteractive
 
 # ── Apt sources (one layer) ───────────────────────────────────────────────────
 # 1. Enable multiverse (required for intel-media-va-driver-non-free).
-# 2. Add the Mozilla APT repo — Ubuntu 25.10's 'firefox' package is a snap stub.
+# 2. Add the Mozilla APT repo — Ubuntu 26.04's 'firefox' package is a snap stub.
 RUN sed -i 's/^Components: main restricted$/Components: main restricted universe multiverse/' \
         /etc/apt/sources.list.d/ubuntu.sources \
     && apt-get update && apt-get install -y --no-install-recommends \
@@ -201,15 +201,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libva2 \
     libva-drm2 \
     # Video codec runtime
-    libx264-164 \
+    libx264-165 \
     libopus0 \
-    libavcodec61 \
-    libavformat61 \
-    libavutil59 \
-    libavfilter10 \
-    libavdevice61 \
-    libswscale8 \
-    libswresample5 \
+    libavcodec62 \
+    libavformat62 \
+    libavutil60 \
+    libavfilter11 \
+    libavdevice62 \
+    libswscale9 \
+    libswresample6 \
     # Wayland / XKB
     libwayland-client0 \
     libwayland-server0 \
@@ -246,7 +246,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # ── User + KDE config (one layer) ─────────────────────────────────────────────
-# Ubuntu 25.10 ships a default 'ubuntu' user at uid 1000; rename it to 'user'
+# Ubuntu 26.04 ships a default 'ubuntu' user at uid 1000; rename it to 'user'
 # and relocate its home rather than creating a duplicate uid. Then pre-configure
 # KDE for headless container use:
 #   - kwinrc: disable screen locker, allow compositing in containers

@@ -19,7 +19,8 @@ podman build -f docker/Dockerfile.hyprland -t lumen:hyprland .
 
 (Build from the repo root — the COPY paths are relative to the context.)
 
-This variant is **Arch-based** because Ubuntu 25.10 only ships Hyprland 0.41,
+This variant is **Arch-based** because Ubuntu 26.04 LTS only ships an older
+Hyprland,
 while lumen's workspace picker needs the Lua-era IPC (≥ 0.55).
 
 ## Run

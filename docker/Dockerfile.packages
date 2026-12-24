@@ -23,7 +23,7 @@ ARG BUILD_NVENC=0
 #   recipe.json that is shared by both the deb and rpm builder stages.
 #   This stage only needs Rust + cargo-chef, not the full C/C++ stack.
 # ─────────────────────────────────────────────────────────────
-FROM ubuntu:24.04 AS planner
+FROM docker.io/ubuntu:24.04 AS planner
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -56,7 +56,7 @@ RUN cargo chef prepare --recipe-path recipe.json
 # ─────────────────────────────────────────────────────────────
 # Stage 1: Build .deb package (Ubuntu 24.04)
 # ─────────────────────────────────────────────────────────────
-FROM ubuntu:24.04 AS deb-builder
+FROM docker.io/ubuntu:24.04 AS deb-builder
 
 ARG VERSION
 ARG BUILD_DEB
@@ -118,7 +118,7 @@ RUN if [ "${BUILD_DEB}" != "0" ]; then \
 # ─────────────────────────────────────────────────────────────
 # Stage 2: Build .rpm package (Fedora)
 # ─────────────────────────────────────────────────────────────
-FROM fedora:latest AS rpm-builder
+FROM docker.io/fedora:43 AS rpm-builder
 
 ARG VERSION
 ARG BUILD_RPM
@@ -183,7 +183,7 @@ RUN if [ "${BUILD_RPM}" != "0" ]; then \
 # Stage 3: Export stage — mount /output as a volume to extract
 #           docker run --rm -v ./dist:/output lumen-packages
 # ─────────────────────────────────────────────────────────────
-FROM busybox AS packages
+FROM docker.io/library/busybox:musl AS packages
 
 COPY --from=deb-builder /packages/ /packages/
 COPY --from=rpm-builder /packages/ /packages/

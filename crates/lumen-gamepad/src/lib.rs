@@ -338,3 +338,60 @@ mod tests {
         assert_eq!(out, format!("Lumen Gamepad 0 ({name})"));
     }
 }
+
+#[cfg(test)]
+mod manager_tests {
+    use super::*;
+
+    #[test]
+    fn disconnect_unknown_index_is_no_error() {
+        let mut mgr = GamepadManager::new();
+        // Should not panic or error — just logs at debug level.
+        mgr.handle_event(GamepadEvent::Disconnected { index: 0 });
+        assert!(mgr.devices.is_empty());
+    }
+
+    #[test]
+    fn button_on_unknown_index_is_dropped() {
+        let mut mgr = GamepadManager::new();
+        // NotConnected error is logged and dropped, not propagated.
+        mgr.handle_event(GamepadEvent::Button {
+            index: 2,
+            button: 0,
+            value: 1.0,
+            pressed: true,
+        });
+        assert!(mgr.devices.is_empty());
+    }
+
+    #[test]
+    fn axis_on_unknown_index_is_dropped() {
+        let mut mgr = GamepadManager::new();
+        mgr.handle_event(GamepadEvent::Axis {
+            index: 1,
+            axis: 0,
+            value: 0.5,
+        });
+        assert!(mgr.devices.is_empty());
+    }
+
+    #[test]
+    fn connect_with_no_mapping_is_skipped() {
+        let mut mgr = GamepadManager::new();
+        // buttons/axes are None -> non-standard controller, no device created.
+        mgr.handle_event(GamepadEvent::Connected {
+            index: 0,
+            name: "Unknown Controller".into(),
+            mapping: "".into(),
+            buttons: None,
+            axes: None,
+        });
+        assert!(mgr.devices.is_empty());
+    }
+
+    #[test]
+    fn poll_haptic_commands_empty_when_no_devices() {
+        let mut mgr = GamepadManager::new();
+        assert!(mgr.poll_haptic_commands().is_empty());
+    }
+}

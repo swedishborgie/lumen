@@ -537,4 +537,62 @@ mod tests {
         assert!(!is_valid_resize(1920, 8192));
         assert!(is_valid_resize(4096, 4096)); // boundary is accepted
     }
+
+    #[test]
+    fn client_message_deserializes_offer() {
+        let json = r#"{"type":"offer","sdp":"v=0\r\n..."}"#;
+        let msg: ClientMessage = serde_json::from_str(json).unwrap();
+        match msg {
+            ClientMessage::Offer { sdp } => assert!(sdp.starts_with("v=0")),
+            other => panic!("expected Offer, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn client_message_resize_parses() {
+        let json = r#"{"type":"resize","width":1920,"height":1080}"#;
+        let msg: ClientMessage = serde_json::from_str(json).unwrap();
+        match msg {
+            ClientMessage::Resize { width, height } => {
+                assert_eq!(width, 1920);
+                assert_eq!(height, 1080);
+            }
+            other => panic!("expected Resize, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn client_message_metrics_subscription_defaults() {
+        // `enabled` has no serde default in the enum; provide it explicitly.
+        let json = r#"{"type":"metrics_subscription","enabled":true}"#;
+        let msg: ClientMessage = serde_json::from_str(json).unwrap();
+        assert!(matches!(msg, ClientMessage::MetricsSubscription { enabled: true }));
+    }
+
+    #[test]
+    fn server_message_error_serializes() {
+        let msg = ServerMessage::Error {
+            message: "boom".into(),
+        };
+        let json = serde_json::to_string(&msg).unwrap();
+        assert!(json.contains(r#""type":"error""#));
+        assert!(json.contains("boom"));
+    }
+
+    #[test]
+    fn server_message_settings_applied_serializes() {
+        let msg = ServerMessage::SettingsApplied {
+            codec: "h264".into(),
+            fps: 60.0,
+        };
+        let json = serde_json::to_string(&msg).unwrap();
+        assert!(json.contains(r#""type":"settings_applied""#));
+        assert!(json.contains("60"));
+    }
+
+    #[test]
+    fn unknown_client_message_is_rejected() {
+        let json = r#"{"type":"not_a_message"}"#;
+        assert!(serde_json::from_str::<ClientMessage>(json).is_err());
+    }
 }

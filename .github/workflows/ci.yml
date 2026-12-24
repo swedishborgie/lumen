@@ -463,14 +463,13 @@ jobs:
             --ignore-filename-regex "$IGNORE" \
             --summary-only | tee combined-summary.txt
 
-          # Regression gate on the combined region coverage. Set below the
-          # unit-only baseline (36%) because this is the first run using the
-          # corrected merge (real binaries as objects); ratchet up once the
-          # honest combined number is established.
+          # Regression gate on the combined region coverage. Measured at
+          # ~39% with the corrected merge (real binaries as objects); gate
+          # leaves a small margin for run-to-run variance.
           REGIONS=$(awk '/^TOTAL/ {print $4}' combined-summary.txt | tr -d '%')
           echo "combined region coverage: ${REGIONS}%"
-          if awk "BEGIN {exit !($REGIONS < 30)}"; then
-            echo "::error::combined region coverage ${REGIONS}% is below the 30% gate"
+          if awk "BEGIN {exit !($REGIONS < 37)}"; then
+            echo "::error::combined region coverage ${REGIONS}% is below the 37% gate"
             exit 1
           fi
 
@@ -485,12 +484,23 @@ jobs:
             case "$f" in *.d) ;; *) OBJECTS+=("$f") ;; esac
           done
           # lcov export ignores --ignore-filename-regex, so dump everything
-          # and keep only workspace source records (crates/*/src + src/).
+          # and keep only workspace source records. Match on the crate dirs
+          # (crates/lumen-*/src, src/) rather than an absolute checkout path,
+          # which differs between local (Projects/lumen) and CI runners.
           "$LLVM_COV" export "${OBJECTS[@]}" \
             -instr-profile=target/combined.profdata \
             --format=lcov > raw-combined.info
           awk '
-            /^SF:/ { keep = ($0 ~ /Projects\/lumen\/(crates|src)\//) }
+            /^SF:/ {
+              # Keep workspace crate sources and the workspace-root src/.
+              # The repo checkout dir is named "lumen" on both local and CI,
+              # so match /lumen/src/ for root files and /crates/lumen-*/src/
+              # for crate files; dependency paths (.cargo, registry) never
+              # contain these patterns.
+              keep = ($0 ~ /\/lumen\/src\/[a-z]|\/crates\/lumen-[a-z0-9_-]+\/src\//)
+              # exclude the e2e harness crates from the uploaded report
+              if ($0 ~ /lumen-e2e/) keep = 0
+            }
             keep { print }
           ' raw-combined.info > codecov-combined.info
           echo "codecov records: $(grep -c '^SF:' codecov-combined.info)"

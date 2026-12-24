@@ -35,7 +35,7 @@ async fn main() -> Result<()> {
 
     let args = cli::Args::parse();
     let desktop_access = args.desktop_access()?;
-    let mirror = args.hyprland_output.is_some();
+    let mirror = args.output.is_some();
     logging::init(&args)?;
 
     tracing::info!(?args.bind_addr, "Starting lumen");
@@ -199,7 +199,7 @@ async fn main() -> Result<()> {
     // ── Spawn tasks ───────────────────────────────────────────────────────────
     let mut fatal_shutdown_tx = Some(fatal_shutdown_tx);
     let _shutdown_keep_alive;
-    let desktop = if let Some(output) = args.hyprland_output.clone() {
+    let desktop = if let Some(output) = args.output.clone() {
         // The mirror never creates a desktop process or changes monitor geometry.
         _shutdown_keep_alive = Some(launch_shutdown_tx);
         let source = hyprland::Source::start(

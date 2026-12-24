@@ -32,6 +32,9 @@ struct Monitor {
 }
 
 impl Desktop {
+    /// Connect to the running Hyprland session's IPC socket, if one is
+    /// advertised. Returns `Err` when the environment does not identify a
+    /// Hyprland session; callers treat that as "workspace switching off".
     pub(super) fn from_env() -> Result<Self> {
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("missing XDG_RUNTIME_DIR")?;
         let instance = std::env::var("HYPRLAND_INSTANCE_SIGNATURE")?;

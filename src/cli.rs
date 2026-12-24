@@ -223,10 +223,11 @@ pub struct Args {
     pub auth_oauth2_subject: Option<String>,
 
     // ── Launch ────────────────────────────────────────────────────────────────
-    /// Share a named monitor in the current Hyprland session instead of creating a desktop.
-    /// Experimental: H.264 video and US keyboard/mouse only.
-    #[arg(long, conflicts_with_all = ["desktop", "launch"])]
-    pub hyprland_output: Option<String>,
+    /// Share a named monitor of the running session instead of creating a desktop.
+    /// Experimental: H.264 video and US keyboard/mouse only. Workspace switching
+    /// is enabled when the session exposes Hyprland IPC (HYPRLAND_INSTANCE_SIGNATURE).
+    #[arg(long, alias = "hyprland-output", conflicts_with_all = ["desktop", "launch"])]
+    pub output: Option<String>,
 
     /// Browser origin allowed to control the live desktop, e.g. https://desktop.example.net.
     /// Required for mirroring unless using the default SSH loopback origin.
@@ -281,16 +282,16 @@ pub struct Args {
 
 impl Args {
     pub fn desktop_access(&self) -> Result<Option<lumen_web::DesktopAccess>> {
-        if self.hyprland_output.is_none() {
+        if self.output.is_none() {
             return Ok(None);
         }
         anyhow::ensure!(
             !matches!(self.auth, AuthMode::None),
-            "--hyprland-output requires web authentication"
+            "--output requires web authentication"
         );
         anyhow::ensure!(
             self.fps.is_finite() && (1.0..=60.0).contains(&self.fps),
-            "--hyprland-output supports 1–60 FPS"
+            "--output supports 1–60 FPS"
         );
         if self.ssh {
             let loopback = std::net::Ipv4Addr::LOCALHOST.into();
@@ -299,7 +300,7 @@ impl Args {
                     && self.turn_bind_ip.unwrap_or(loopback) == loopback
                     && self.turn_external_ip.unwrap_or(loopback) == loopback
                     && self.extra_candidate_ips.trim().is_empty(),
-                "--hyprland-output with --ssh requires --bind-addr 127.0.0.1:<port> and loopback TURN"
+                "--output with --ssh requires --bind-addr 127.0.0.1:<port> and loopback TURN"
             );
         }
         if let Some(origin) = &self.browser_origin {
@@ -313,7 +314,7 @@ impl Args {
         } else if self.ssh {
             Ok(Some(lumen_web::DesktopAccess::SshLoopback))
         } else {
-            anyhow::bail!("--hyprland-output requires --browser-origin when not using --ssh")
+            anyhow::bail!("--output requires --browser-origin when not using --ssh")
         }
     }
 
@@ -396,7 +397,7 @@ mod tests {
 
     #[test]
     fn mirror_uses_standard_https_without_ssh() -> Result<()> {
-        let base = ["lumen", "--hyprland-output", "DP-1"];
+        let base = ["lumen", "--output", "DP-1"];
         let origin = ["--browser-origin", "https://desktop.example.net"];
         let args = |extra: &[&str]| Args::try_parse_from([&base[..], extra].concat());
         assert!(args(&[])?.desktop_access().is_err());
@@ -432,7 +433,7 @@ mod tests {
 
     #[test]
     fn ssh_mirror_still_requires_authenticated_loopback() -> Result<()> {
-        let base = ["lumen", "--hyprland-output", "DP-1", "--ssh"];
+        let base = ["lumen", "--output", "DP-1", "--ssh"];
         for rejected in [
             &[][..],
             &["--bind-addr", "127.0.0.1:8080", "--auth", "none"],

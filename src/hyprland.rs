@@ -1,4 +1,9 @@
 //! Attach to an existing Wayland output without starting a compositor.
+//!
+//! Capture (wlr-screencopy) and input injection (virtual keyboard/pointer) are
+//! generic Wayland client work. Workspace switching is the only part that needs
+//! a specific compositor: it talks to Hyprland's IPC socket, and is enabled
+//! automatically when `HYPRLAND_INSTANCE_SIGNATURE` is present in the session.
 mod input;
 mod spaces;
 
@@ -48,7 +53,7 @@ impl Source {
         let (frames_tx, frames) = broadcast::channel(4);
         let (startup_tx, startup_rx) = oneshot::channel();
         std::thread::Builder::new()
-            .name("hyprland-capture".into())
+            .name("desktop-capture".into())
             .spawn(move || {
                 let startup = (|| {
                     let (mut capture, mut queue) = Capture::open(&output)?;
@@ -74,15 +79,15 @@ impl Source {
                 if let Err(err) =
                     capture.run(&mut queue, &frames_tx, &mut input, &peers, &fps, controls)
                 {
-                    tracing::error!("Hyprland capture stopped: {err:#}");
+                    tracing::error!("capture stopped: {err:#}");
                 }
                 let _ = fatal.send(());
             })?;
         Ok(Self {
             size: tokio::time::timeout(Duration::from_secs(5), startup_rx)
                 .await
-                .context("Hyprland did not finish capture setup")?
-                .context("Hyprland capture thread exited")??,
+                .context("desktop session did not finish capture setup")?
+                .context("capture thread exited")??,
             frames,
             spaces: space_tx,
         })
@@ -148,7 +153,7 @@ impl Buffer {
                     | wl_shm::Format::Xbgr8888
                     | wl_shm::Format::Abgr8888
             ),
-            "unsupported Hyprland SDR capture format {pixel:?}"
+            "unsupported SDR capture format {pixel:?}"
         );
         ensure!(
             width > 0
@@ -230,14 +235,14 @@ struct Capture {
 impl Capture {
     fn open(name: &str) -> Result<(Self, EventQueue<Self>)> {
         let connection = Connection::connect_to_env()
-            .context("run Lumen from inside the active Hyprland session")?;
+            .context("run Lumen from inside the active desktop session")?;
         let (globals, mut queue) = registry_queue_init::<Self>(&connection)?;
         let qh = queue.handle();
         let mut capture = Self {
             manager: Some(
                 globals
                     .bind(&qh, 3..=3, ())
-                    .context("Hyprland screencopy v3 is unavailable")?,
+                    .context("wlr-screencopy v3 is unavailable (the compositor may be too old)")?,
             ),
             shm: Some(globals.bind(&qh, 1..=1, ())?),
             ..Default::default()
@@ -404,7 +409,7 @@ impl Capture {
             }
             if let Some((_, at)) = &self.request {
                 if at.elapsed() > Duration::from_secs(3) {
-                    bail!("Hyprland stopped delivering frames");
+                    bail!("the compositor stopped delivering frames");
                 }
             } else if active && now >= next_frame {
                 self.request(&queue.handle())?;
@@ -503,13 +508,9 @@ impl Dispatch<frame::ZwlrScreencopyFrameV1, ()> for Capture {
                 return;
             }
             frame::Event::Ready { .. } => Ok(()),
-<<<<<<< HEAD
-            frame::Event::Failed => Err(anyhow::anyhow!("Hyprland refused screencopy; check whether the session is locked or the monitor is asleep")),
-=======
             frame::Event::Failed => Err(anyhow::anyhow!(
                 "screencopy was refused; the session may be locked or the monitor asleep"
             )),
->>>>>>> 2b0b043 (fixup! refactor(web): rename space types to workspace terminology)
             _ => return,
         };
         frame.destroy();

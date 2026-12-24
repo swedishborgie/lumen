@@ -244,3 +244,63 @@ jobs:
           name: lumen-e2e-container-logs
           path: /tmp/lumen-e2e-container.log
           if-no-files-found: ignore
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Desktop-variant smoke tests: build each supported desktop image (labwc, KDE,
+  # Hyprland) and verify the desktop actually comes up. This catches regressions
+  # where a package bump, config change, or base image update silently breaks a
+  # variant that the fixture-based e2e job above does not cover.
+  # ─────────────────────────────────────────────────────────────────────────────
+  docker-variant-smoke:
+    name: Desktop Variant Smoke Tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [labwc, kde, hyprland]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # The shared builder stage compiles lumen once; each variant copies the
+      # binaries out of it. Caching this across runs keeps the smoke tests fast.
+      - name: Build shared builder stage
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/base.Dockerfile
+          target: builder
+          push: false
+          load: true
+          tags: lumen-builder
+          cache-from: type=gha,scope=lumen-docker-builder
+          cache-to: type=gha,scope=lumen-docker-builder,mode=max
+
+      # Build this variant's image with BuildKit caching (reusing the
+      # lumen-builder tag from the step above), then run the smoke test against
+      # it. SKIP_BUILD=1 tells the script to skip its own build steps and just
+      # run + verify the already-tagged image.
+      - name: Build ${{ matrix.variant }} image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: >-
+            ${{ matrix.variant == 'labwc' && 'docker/Dockerfile.labwc' ||
+                matrix.variant == 'kde' && 'docker/Dockerfile.kde' ||
+                'docker/Dockerfile.hyprland' }}
+          push: false
+          load: true
+          tags: lumen:${{ matrix.variant }}
+          cache-from: type=gha,scope=lumen-docker-${{ matrix.variant }}
+          cache-to: type=gha,scope=lumen-docker-${{ matrix.variant }},mode=max
+
+      - name: Smoke test ${{ matrix.variant }} variant
+        env:
+          CONTAINER_CMD: docker
+          SKIP_BUILD: 1
+        run: |
+          chmod +x docker/smoke-test.sh
+          ./docker/smoke-test.sh "${{ matrix.variant }}"

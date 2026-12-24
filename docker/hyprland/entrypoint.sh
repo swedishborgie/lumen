@@ -12,9 +12,10 @@
 # environment. When running lumen *inside* this container, source
 # /tmp/hyprland.env (written by this script) first.
 #
-# Two GPU modes (see docker/hyprland/README.md):
-#   - Nested (default-friendly): set XDG_RUNTIME_DIR + WAYLAND_DISPLAY to a host
-#     session and mount /dev/dri; aquamarine's Wayland backend nests in.
+# GPU / nesting modes (see docker/hyprland/README.md):
+#   - Nested under a host session (default-friendly): set XDG_RUNTIME_DIR +
+#     WAYLAND_DISPLAY to a host session and mount /dev/dri; aquamarine's Wayland
+#     backend nests in.
 #   - Dedicated GPU: --device /dev/dri; the DRM backend needs an idle GPU.
 set -eu
 

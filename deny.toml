@@ -1,0 +1,105 @@
+# cargo-deny configuration. Run in CI by the `supply-chain` job
+# (.github/workflows/ci.yml) and locally with `cargo deny check`.
+#
+# Docs: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+all-features = false
+targets = []
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Advisories: fail on any crate with a known security vulnerability (RUSTSEC).
+# cargo-deny queries the RustSec advisory database at check time; no local DB
+# copy is needed. New advisories therefore surface automatically without a PR —
+# which is exactly why this gate belongs in CI rather than in a weekly scan.
+# ─────────────────────────────────────────────────────────────────────────────
+[advisories]
+version = 2
+yanked = "warn"
+ignore = [
+    # rsa 0.9 (Marvin Attack, timing sidechannel in private-key ops).
+    # Pulled in transitively by openidconnect 4.x, which pins rsa ^0.9; there
+    # is no openidconnect 5 on crates.io yet. Reachability: lumen-web verifies
+    # OIDC ID-token signatures only — the vulnerable RSA decryption path is not
+    # exercised. Revisit when openidconnect releases a version on rsa 0.10.
+    "RUSTSEC-2023-0071",
+
+    # users 0.10 (supplementary-group listing bug, RUSTSEC-2025-0040).
+    # Reached only transitively via the `pam` crate, which is unmaintained and
+    # has no patched release. Lumen's PAM usage validates passwords through
+    # pam_sm_authenticate-style flows and never reads group lists, so the
+    # privilege-escalation path is not exercised. Revisit if we ever drop the
+    # `pam` dependency or it gains a fix.
+    "RUSTSEC-2025-0040",
+]
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Licenses: Lumen is MIT. Accept permissive licenses and their common OR
+# combinations (the workspace dependency tree resolves to a handful of
+# expressions). Anything stricter must be added deliberately below with a
+# justification comment.
+# ─────────────────────────────────────────────────────────────────────────────
+[licenses]
+version = 1
+confidence-threshold = 0.9
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "MPL-2.0",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "Unlicense",
+    "CC0-1.0",
+    "MIT-0",
+    "WTFPL",
+]
+# Crates with no determinable license are always errors in cargo-deny >= 0.13
+# (the old `unlicensed` key was removed); the `clarify` field can help it
+# resolve ambiguous cases if one ever appears.
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Sources: pin the two non-crates.io dependency classes we actually use —
+# git dependencies (smithay is pinned to a rev in lumen-compositor) and the
+# crates.io index itself. This makes accidental source drift a CI failure.
+# ─────────────────────────────────────────────────────────────────────────────
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = [
+    # Smithay is tracked at a specific commit, not crates.io releases. The rev
+    # itself lives in lumen-compositor/Cargo.toml; this entry only whitelists
+    # the repository URL so cargo-deny can resolve the dependency graph.
+    "https://github.com/Smithay/smithay",
+]
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Bans: duplicate crate versions in the graph are allowed (transitive version
+# skew is common and usually harmless), but wildcard/versionless dependencies
+# and banned crates are not.
+# ─────────────────────────────────────────────────────────────────────────────
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Workspace-internal path deps (lumen-compositor etc.) are versionless by
+# design — the workspace owns them — so cargo-deny's wildcard check must not
+# flag them. This only relaxes `path` dependencies; registry wildcards (`*`)
+# still fail.
+allow-wildcard-paths = true
+highlight = "all"
+skip = []
+skip-tree = []
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Skip the e2e helper crates' dev-only tooling? Not needed — cargo-deny only
+# walks normal dependencies by default; `cargo deny check` in CI runs without
+# --all-features and without dev-dependency expansion beyond what the lockfile
+# already pins.
+# ─────────────────────────────────────────────────────────────────────────────

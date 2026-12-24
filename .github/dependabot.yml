@@ -1,0 +1,56 @@
+# Dependabot configuration for the Lumen workspace.
+#
+# Two ecosystems:
+#   - cargo: Rust crate updates (workspace Cargo.toml + Cargo.lock)
+#   - github-actions: keeps action pins fresh (checkout, buildx, codecov, ...)
+#
+# Grouping strategy — fewer PRs, each reviewable as one unit:
+#   - cargo minor/patch bumps land in one weekly PR; majors arrive separately
+#     because they usually need code changes (e.g. the str0m and axum-server
+#     refreshes). The smithay git pin is excluded: it is a commit-pinned git
+#     dependency updated deliberately by hand, not by an automated bump.
+
+version: 2
+updates:
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps"
+    labels:
+      - "dependencies"
+    groups:
+      # Everything that is not a major bump rides along in one PR.
+      cargo-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      # Smithay is pinned to a git revision in lumen-compositor/Cargo.toml and
+      # bumped manually (see PR history for the migration notes). Dependabot
+      # cannot propose meaningful git-rev bumps, so skip it entirely.
+      - dependency-name: "smithay"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "ci"
+    labels:
+      - "dependencies"
+      - "ci"
+    groups:
+      actions-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"

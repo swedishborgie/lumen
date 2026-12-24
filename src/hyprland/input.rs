@@ -199,3 +199,27 @@ delegate_noop!(Capture: ignore ZwpVirtualKeyboardManagerV1);
 delegate_noop!(Capture: ignore ZwpVirtualKeyboardV1);
 delegate_noop!(Capture: ignore ZwlrVirtualPointerManagerV1);
 delegate_noop!(Capture: ignore ZwlrVirtualPointerV1);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pixel_coordinate_clamps_to_bounds() {
+        assert_eq!(pixel_coordinate(-5.0, 100), 0);
+        assert_eq!(pixel_coordinate(150.0, 100), 99);
+        assert_eq!(pixel_coordinate(50.5, 100), 50);
+    }
+
+    #[test]
+    fn pixel_coordinate_handles_zero_extent() {
+        // saturating_sub avoids underflow; clamp keeps the result at 0.
+        assert_eq!(pixel_coordinate(10.0, 0), 0);
+    }
+
+    #[test]
+    fn pixel_coordinate_truncates_toward_zero() {
+        assert_eq!(pixel_coordinate(99.99, 100), 99);
+        assert_eq!(pixel_coordinate(0.99, 100), 0);
+    }
+}

@@ -272,9 +272,7 @@ async fn handle_socket(mut socket: WebSocket, state: SignalingState) {
                         }
                     }
                     ClientMessage::Resize { width, height } => {
-                        if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0
-                            || width > 4096 || height > 4096
-                        {
+                        if !is_valid_resize(width, height) {
                             tracing::warn!("Rejected invalid resize {}x{}", width, height);
                         } else {
                             let _ = state.resize_tx.try_send((width, height));
@@ -488,4 +486,55 @@ async fn send_error(socket: &mut WebSocket, message: &str) {
     let _ = socket
         .send(Message::Text(serde_json::to_string(&msg).unwrap().into()))
         .await;
+}
+
+/// Maximum supported resolution edge, in pixels.
+const MAX_RESOLUTION_EDGE: u32 = 4096;
+
+/// Whether a requested resize is acceptable.
+///
+/// Both dimensions must be non-zero, even (H.264 requires even dimensions for
+/// the chroma subsampling used), and no larger than [`MAX_RESOLUTION_EDGE`].
+pub(crate) fn is_valid_resize(width: u32, height: u32) -> bool {
+    width != 0
+        && height != 0
+        && width.is_multiple_of(2)
+        && height.is_multiple_of(2)
+        && width <= MAX_RESOLUTION_EDGE
+        && height <= MAX_RESOLUTION_EDGE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_common_resolutions() {
+        assert!(is_valid_resize(1920, 1080));
+        assert!(is_valid_resize(3840, 2160));
+        assert!(is_valid_resize(1280, 720));
+        assert!(is_valid_resize(2, 2));
+    }
+
+    #[test]
+    fn rejects_zero_dimensions() {
+        assert!(!is_valid_resize(0, 1080));
+        assert!(!is_valid_resize(1920, 0));
+        assert!(!is_valid_resize(0, 0));
+    }
+
+    #[test]
+    fn rejects_odd_dimensions() {
+        // H.264 chroma subsampling needs even dimensions.
+        assert!(!is_valid_resize(1921, 1080));
+        assert!(!is_valid_resize(1920, 1081));
+        assert!(!is_valid_resize(3, 5));
+    }
+
+    #[test]
+    fn rejects_oversized_dimensions() {
+        assert!(!is_valid_resize(4097, 1080));
+        assert!(!is_valid_resize(1920, 8192));
+        assert!(is_valid_resize(4096, 4096)); // boundary is accepted
+    }
 }

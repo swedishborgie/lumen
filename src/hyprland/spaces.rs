@@ -185,12 +185,51 @@ impl Monitor {
 }
 
 // Encode data as literal bytes. Workspace names never become Lua syntax.
+//
+// Each byte is emitted as a `\ooo` octal escape (Lua's numeric escape form).
+// Note: `{byte:03}` would emit *decimal*, which Lua misreads as octal — e.g.
+// 'h' (104 decimal) would become \104 = octal 68 = 'D'. The `o` suffix is
+// required for correctness.
 fn lua_string(value: &str) -> String {
     use std::fmt::Write as _;
     let mut quoted = String::from("\"");
     for byte in value.bytes() {
-        let _ = write!(quoted, "\\{byte:03}");
+        let _ = write!(quoted, "\\{byte:03o}");
     }
     quoted.push('"');
     quoted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lua_string_encodes_plain_ascii() {
+        // 'h'=150 'e'=145 'l'=154 'o'=157 in octal, wrapped in quotes.
+        assert_eq!(lua_string("hello"), r#""\150\145\154\154\157""#);
+    }
+
+    #[test]
+    fn lua_string_quotes_and_wraps() {
+        // The result is a Lua string literal: wrapped in double quotes.
+        let out = lua_string("a\"b");
+        assert!(out.starts_with('"') && out.ends_with('"'));
+        // The embedded quote (0x22) is escaped as octal, never emitted raw.
+        // Only the two wrapping quotes remain; the inner one is \042.
+        assert_eq!(out.matches('"').count(), 2);
+        assert!(out.contains(r"\042"));
+    }
+
+    #[test]
+    fn lua_string_escapes_non_ascii_as_octal_bytes() {
+        // UTF-8 'é' is 0xC3 0xA9; each byte becomes a \ooo escape.
+        let out = lua_string("é");
+        assert_eq!(out, r#""\303\251""#);
+    }
+
+    #[test]
+    fn lua_string_handles_empty_input() {
+        assert_eq!(lua_string(""), r#""""#);
+    }
 }

@@ -258,6 +258,14 @@ pub struct Args {
     #[arg(long, env = "LUMEN_EXIT_ON_COMPOSITOR_LOSS")]
     pub exit_on_compositor_loss: Option<bool>,
 
+    /// Disable launch-subtree filtering so any Wayland client can connect,
+    /// regardless of whether it is a descendant of the launched process.
+    /// Intended for e2e testing where clients are started via `podman exec`
+    /// and therefore live outside the launch tree.  Has no effect when no
+    /// launch command is configured (filtering is already disabled then).
+    #[arg(long, env = "LUMEN_NO_LAUNCH_FILTER")]
+    pub no_launch_filter: bool,
+
     // ── TLS ───────────────────────────────────────────────────────────────────
     /// Path to a PEM-encoded TLS certificate chain. When both `--tls-cert` and
     /// `--tls-key` are provided the server binds an HTTPS endpoint instead of

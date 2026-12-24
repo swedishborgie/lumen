@@ -1,0 +1,21 @@
+[package]
+name = "lumen-e2e"
+version = "0.1.0"
+edition = "2021"
+description = "Headless WebRTC test client and end-to-end tests for lumen"
+publish = false
+
+[dependencies]
+anyhow      = { workspace = true }
+tokio       = { workspace = true, features = ["full"] }
+str0m       = "0.24"
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake", "stream", "rustls-tls-webpki-roots"] }
+serde_json  = { workspace = true }
+tracing     = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["full", "test-util"] }
+serde_json = { workspace = true }
+[lints]
+workspace = true

@@ -1,0 +1,141 @@
+# syntax=docker/dockerfile:1
+# =============================================================================
+# lumen desktop image — labwc variant.
+#
+# A complete desktop (labwc + XWayland + Firefox) on Ubuntu, streamed by lumen
+# at http://localhost:8080. The heavy compile happens in the shared builder
+# image built from base.Dockerfile; this file starts from clean Ubuntu and only
+# copies the finished binaries out of it, so the runtime stays small.
+#
+# Build (from the repo root) — two steps so the compile is shared by every
+# variant: first build the builder image once, then each variant layers its
+# runtime on top and copies the binaries out of it:
+#   podman build -f docker/base.Dockerfile --target builder -t lumen-builder .
+#   podman build -f docker/Dockerfile.labwc -t lumen:labwc .
+# =============================================================================
+
+FROM docker.io/ubuntu:25.10 AS runtime
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# ── Apt sources (one layer) ───────────────────────────────────────────────────
+# 1. Enable multiverse (required for intel-media-va-driver-non-free).
+# 2. Add the Mozilla APT repo — Ubuntu 25.10's 'firefox' package is a snap stub.
+RUN sed -i 's/^Components: main restricted$/Components: main restricted universe multiverse/' \
+        /etc/apt/sources.list.d/ubuntu.sources \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl gnupg \
+    && install -d -m 0755 /etc/apt/keyrings \
+    && curl -fsSL https://packages.mozilla.org/apt/repo-signing-key.gpg \
+        -o /etc/apt/keyrings/packages.mozilla.org.asc \
+    && echo "deb [signed-by=/etc/apt/keyrings/packages.mozilla.org.asc] https://packages.mozilla.org/apt mozilla main" \
+        > /etc/apt/sources.list.d/mozilla.list \
+    && printf 'Package: *\nPin: origin packages.mozilla.org\nPin-Priority: 1000\n' \
+        > /etc/apt/preferences.d/mozilla \
+    && rm -rf /var/lib/apt/lists/*
+
+# ── Runtime + desktop packages (one layer) ────────────────────────────────────
+# Shared runtime deps first, then the labwc-specific compositor + terminal.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    # XWayland bridge + X11 test utilities
+    xwayland \
+    x11-apps \
+    # Browser
+    firefox \
+    # Audio server
+    pipewire-pulse \
+    # GPU / Mesa runtime
+    libgl1 \
+    libglx-mesa0 \
+    libgles2 \
+    libgbm1 \
+    libdrm2 \
+    libdrm-amdgpu1 \
+    libdrm-intel1 \
+    libdrm-radeon1 \
+    mesa-va-drivers \
+    intel-media-va-driver-non-free \
+    libva2 \
+    libva-drm2 \
+    # Video codec runtime
+    libx264-164 \
+    libopus0 \
+    libavcodec61 \
+    libavformat61 \
+    libavutil59 \
+    libavfilter10 \
+    libavdevice61 \
+    libswscale8 \
+    libswresample5 \
+    # Wayland / XKB
+    libwayland-client0 \
+    libwayland-server0 \
+    libxkbcommon0 \
+    # Input / udev
+    libinput10 \
+    libevdev2 \
+    libudev1 \
+    # PulseAudio client runtime (libpulse; pipewire-pulse is the server)
+    libpulse0 \
+    # PipeWire runtime (lumen-audio virtual sink)
+    pipewire \
+    wireplumber \
+    libpipewire-0.3-0 \
+    # PAM runtime
+    libpam0g \
+    # Pixman (Smithay CPU renderer)
+    libpixman-1-0 \
+    # D-Bus (required by Firefox and desktop stack)
+    dbus \
+    dbus-x11 \
+    # Fonts
+    fonts-liberation \
+    fonts-dejavu-core \
+    # Utilities
+    iproute2 \
+    sudo \
+    # ── labwc variant packages ────────────────────────────────────────────────
+    labwc \
+    foot \
+    && rm -rf /var/lib/apt/lists/*
+
+# ── User + config (one layer) ─────────────────────────────────────────────────
+# Ubuntu 25.10 ships a default 'ubuntu' user at uid 1000; rename it to 'user'
+# and relocate its home rather than creating a duplicate uid. labwc config:
+# autostart (launches Firefox) + right-click menu.
+COPY docker/labwc-autostart /tmp/labwc-autostart
+COPY docker/labwc-menu.xml /tmp/labwc-menu.xml
+RUN usermod -l user -d /home/user -m -c "User" ubuntu \
+    && groupmod -n user ubuntu \
+    && echo "user ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/user \
+    && chmod 0440 /etc/sudoers.d/user \
+    && mkdir -p /run/user/1000 \
+    && chown user:user /run/user/1000 \
+    && chmod 0700 /run/user/1000 \
+    && mkdir -p /home/user/.config/labwc \
+    && install -m 0755 /tmp/labwc-autostart /home/user/.config/labwc/autostart \
+    && install -m 0644 /tmp/labwc-menu.xml /home/user/.config/labwc/menu.xml \
+    && rm -f /tmp/labwc-autostart /tmp/labwc-menu.xml \
+    && chown -R user:user /home/user
+
+# ── lumen binaries + entrypoint from the shared builder image ────────────────
+COPY --from=lumen-builder /build/target/release/lumen /usr/local/bin/lumen
+# E2E test fixture: deterministic Wayland client for input verification.
+COPY --from=lumen-builder /build/target/release/lumen-e2e-fixture /usr/local/bin/lumen-e2e-fixture
+COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh
+
+# Expose the selected desktop to the entrypoint at runtime.
+ENV LANG=C.UTF-8
+ENV LC_ALL=C.UTF-8
+ENV DESKTOP=labwc
+
+# 8080: lumen HTTP / WebRTC signaling
+# 3478/udp + 3478/tcp: embedded TURN server (control + optional TCP relay)
+# 50000-50010/udp: TURN relay data range
+EXPOSE 8080
+EXPOSE 3478/udp
+EXPOSE 3478/tcp
+
+USER user
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

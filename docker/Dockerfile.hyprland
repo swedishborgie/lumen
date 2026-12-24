@@ -1,0 +1,88 @@
+# syntax=docker/dockerfile:1
+# =============================================================================
+# lumen desktop image — Hyprland variant.
+#
+# Runs a real Hyprland compositor so lumen's existing-desktop mirroring mode
+# (`lumen --output <OUTPUT>`) can be exercised end to end: screencopy capture,
+# virtual-keyboard/pointer input injection, and workspace switching over
+# Hyprland's IPC socket.
+#
+# This variant is Arch-based because Ubuntu 25.10 only ships Hyprland 0.41,
+# while lumen's workspace picker needs the Lua-era IPC (>= 0.55). The heavy
+# compile still happens in the shared builder image from base.Dockerfile; this
+# file starts from clean Arch and only copies the finished binaries out of it.
+#
+# Build (from the repo root) — two steps so the compile is shared by every
+# variant: first build the builder image once, then this variant layers its
+# runtime on top and copies the binaries out of it:
+#   podman build -f docker/base.Dockerfile --target builder -t lumen-builder .
+#   podman build -f docker/Dockerfile.hyprland -t lumen:hyprland .
+#
+# Run (see docker/hyprland/README.md for the full story):
+#   Nested under a host session (works on any desktop machine):
+#     podman run -d --name hypr \
+#       -e XDG_RUNTIME_DIR=/run/user/1000 -e WAYLAND_DISPLAY=wayland-0 \
+#       -v /run/user/1000:/run/user/1000:z -v /dev/dri:/dev/dri:z \
+#       lumen:hyprland
+#   Or with a dedicated/idle GPU passed through via --device /dev/dri.
+# =============================================================================
+
+FROM docker.io/archlinux:latest AS runtime
+
+ENV LANG=C.UTF-8
+ENV LC_ALL=C.UTF-8
+
+# ── Runtime packages (one layer) ──────────────────────────────────────────────
+# hyprland pulls its own runtime deps; weston + mesa provide the Wayland/nested
+# backend path; the rest covers audio, fonts, and utilities. Firefox is left
+# out to keep the image small — enable it for in-container smoke tests.
+RUN pacman -Syy --needed --noconfirm \
+        hyprland \
+        weston \
+        mesa \
+        mesa-utils \
+        # ── Browser for in-container smoke tests (skip: huge download) ────────
+        # firefox \
+        # ── Audio ─────────────────────────────────────────────────────────────
+        pipewire \
+        pipewire-pulse \
+        wireplumber \
+        # ── Fonts (Hyprland renders text via pango) ───────────────────────────
+        ttf-dejavu \
+        ttf-liberation \
+        fontconfig \
+        # ── Utilities ─────────────────────────────────────────────────────────
+        iproute2 \
+        procps-ng \
+        which \
+    && pacman -Scc --noconfirm
+
+# ── User + Hyprland config (one layer) ────────────────────────────────────────
+# The render/video groups let aquamarine's DRM allocator open host GPU nodes
+# passed in with --device /dev/dri. The Lua config disables XWayland (a nested
+# session otherwise deadlocks against the host's XWayland) — Hyprland 0.57
+# reads hyprland.lua, not .conf.
+COPY docker/hyprland/hyprland.lua /tmp/hyprland.lua
+RUN useradd -m -s /bin/bash -G render,video user \
+    && mkdir -p /home/user/.config/hypr /home/user/.cache \
+    && install -m 0644 /tmp/hyprland.lua /home/user/.config/hypr/hyprland.lua \
+    && rm -f /tmp/hyprland.lua \
+    && chown -R user:user /home/user
+
+# ── lumen binaries + entrypoint from the shared builder image ────────────────
+COPY --from=lumen-builder /build/target/release/lumen /usr/local/bin/lumen
+COPY docker/hyprland/entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh
+
+# Defaults to a dir the container user owns; override with -e XDG_RUNTIME_DIR=...
+# when sharing it with a host process. For nesting into a host session, run with
+# --userns=keep-id so the container 'user' maps to the host user and can write
+# the host's $XDG_RUNTIME_DIR (see docker/hyprland/README.md).
+ENV XDG_RUNTIME_DIR=/tmp/lumen-hypr-runtime
+ENV XDG_CACHE_HOME=/home/user/.cache
+
+# 8080: lumen HTTP / WebRTC signaling
+EXPOSE 8080
+
+USER user
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

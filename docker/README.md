@@ -1,231 +1,133 @@
-# Lumen — Docker / Podman Container
+# lumen desktop images
 
-A container image that bundles a complete desktop environment — **labwc** or **KDE Plasma**, **XWayland**, and **Firefox** — on top of Ubuntu. The Lumen WebRTC stream is accessible at **http://localhost:8080** from the host.
+Container images that run a full Linux desktop (Wayland compositor + Firefox) so
+lumen can stream it to a browser at `http://localhost:8080`. Three desktop
+variants are offered, all built from the same shared builder stage:
 
----
+| Variant   | Compositor            | Base    | Dockerfile              | Image tag      |
+| --------- | --------------------- | ------- | ----------------------- | -------------- |
+| **labwc** | labwc (wlroots)       | Ubuntu  | `Dockerfile.labwc`      | `lumen:labwc`  |
+| **KDE**   | KDE Plasma 6 (kwin)   | Ubuntu  | `Dockerfile.kde`        | `lumen:kde`    |
+| **Hyprland** | Hyprland 0.57      | Arch    | `Dockerfile.hyprland`   | `lumen:hyprland` |
 
-## Pull the Image
+All images run as a **non-root** `user` (uid 1000) and share the same
+entrypoint, runtime dependencies, and build pipeline — only the desktop packages
+and config differ.
 
-Pre-built images are available on the GitHub Container Registry:
+## Architecture
 
-```bash
-# labwc (lightweight Wayland compositor) — recommended
-podman pull ghcr.io/swedishborgie/lumen:latest-labwc
+The build is split so the expensive Rust compile happens **once** and is reused
+by every variant:
 
-# KDE Plasma 6 (kwin_wayland + plasmashell)
-podman pull ghcr.io/swedishborgie/lumen:latest-kde
+- **`base.Dockerfile`** — two stages (`planner`, `builder`). Installs the Rust
+  toolchain, runs `cargo chef prepare`/`cook` to cache dependencies from
+  `Cargo.lock`, then compiles `lumen` and `lumen-e2e-fixture`. Build it once:
+
+  ```sh
+  podman build -f docker/base.Dockerfile --target builder -t lumen-builder .
+  ```
+
+- **`Dockerfile.<variant>`** — starts from clean Ubuntu/Arch, installs the shared
+  runtime deps plus that variant's desktop packages, copies the compiled binaries
+  out of `lumen-builder`, and sets up the desktop config. Each is a small layer
+  on top of the base image OS, so the runtime stays ~1–2 GB instead of shipping
+  the whole toolchain.
+
+This replaces the old monolithic `docker/Dockerfile` + `Dockerfile.packages`.
+
+## Build
+
+From the repo root (the COPY paths are relative to the context):
+
+```sh
+# 1. Shared builder — compile once, reuse for all variants.
+podman build -f docker/base.Dockerfile --target builder -t lumen-builder .
+
+# 2. Pick a variant.
+podman build -f docker/Dockerfile.labwc    -t lumen:labwc     .
+podman build -f docker/Dockerfile.kde      -t lumen:kde       .
+podman build -f docker/Dockerfile.hyprland -t lumen:hyprland  .
 ```
-
-| Image tag                      | Desktop                                   | Terminal |
-| ------------------------------ | ----------------------------------------- | -------- |
-| `latest-labwc` _(recommended)_ | labwc — lightweight wlroots compositor    | foot     |
-| `latest-kde`                   | KDE Plasma 6 (kwin_wayland + plasmashell) | Konsole  |
-
----
 
 ## Run
 
-`--network host` is the recommended networking mode — it bypasses NAT and avoids WebRTC UDP flow issues that can occur with port mapping:
+Each image launches its desktop and streams it at `http://localhost:8080`.
+GPU passthrough is optional — add `-v /dev/dri:/dev/dri:z` (or `--device
+/dev/dri`) for hardware acceleration; without it lumen falls back to the CPU
+(x264/pixman) path.
 
-```bash
-podman run --rm -it --device /dev/dri --network host ghcr.io/swedishborgie/lumen:latest-labwc
+### labwc
+
+```sh
+podman run -d --name lumen-labwc -p 8080:8080 \
+  -v /dev/dri:/dev/dri:z \
+  lumen:labwc
 ```
 
-### No GPU (CPU / Pixman renderer)
+Open `http://localhost:8080` — labwc runs, Firefox autostarts, lumen streams it.
+Right-click on the desktop for the labwc menu (terminal via `foot`).
 
-```bash
-podman run --rm -it --network host ghcr.io/swedishborgie/lumen:latest-labwc
+### KDE Plasma
+
+```sh
+podman run -d --name lumen-kde -p 8080:8080 \
+  -v /dev/dri:/dev/dri:z \
+  lumen:kde
 ```
 
-### AMD or Intel GPU passthrough
+KDE Plasma 6 (kwin_wayland + plasmashell) runs with screen-locking disabled and
+a pre-seeded config for headless/container use. See `Dockerfile.kde` for the
+tunings applied (kwinrc, autostart script, startkderc).
 
-Pass the entire DRI group so lumen can use VA-API hardware encoding:
+### Hyprland
 
-```bash
-podman run --rm -it \
-    --device /dev/dri \
-    --security-opt label=disable \
-    --network host \
-    ghcr.io/swedishborgie/lumen:latest-labwc
+Hyprland is used to exercise lumen's **existing-desktop mirroring** mode
+(`lumen --output <OUTPUT>`), so its container *is* the desktop being mirrored —
+it does not run lumen itself. See [`hyprland/README.md`](./hyprland/README.md)
+for the full guide. Short version:
+
+```sh
+# Nested under a host session (works on any desktop machine):
+podman run -d --name hypr \
+  -e XDG_RUNTIME_DIR=/run/user/1000 -e WAYLAND_DISPLAY=wayland-0 \
+  -v /run/user/1000:/run/user/1000:z -v /dev/dri:/dev/dri:z \
+  --userns=keep-id \
+  lumen:hyprland
+
+# Then attach from the host:
+lumen --output <OUTPUT> --browser-origin https://...
 ```
 
-### Gamepad / joystick passthrough
+## Non-root execution
 
-Lumen forwards browser gamepad input to virtual Linux input devices via `uinput`.
-Pass `/dev/uinput` and add the `input` group so the container can create those devices:
-
-```bash
-podman run --rm -it \
-    --device /dev/uinput \
-    --group-add input \
-    --network host \
-    ghcr.io/swedishborgie/lumen:latest-labwc
-```
-
-The `uinput` kernel module must be loaded on the **host** before starting the container
-(it almost always is on modern Linux systems, but you can verify with `lsmod | grep uinput`
-or load it with `sudo modprobe uinput`).
-
-The `input` group is granted write access to `/dev/uinput` by the udev rule installed with the package (`pkgs/70-lumen-uinput.rules`). Combine `--device /dev/uinput --group-add input` with any other
-flags (GPU, network) as needed.
-
-If `/dev/uinput` is not passed through, lumen starts normally and gamepad support is
-simply disabled — a warning is printed in the container log.
-
-### NVIDIA GPU passthrough (CDI)
-
-NVIDIA GPU passthrough requires the [CDI plugin](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html) on the host:
-
-```bash
-podman run --rm -it \
-    --device nvidia.com/gpu=all \
-    --security-opt label=disable \
-    --network host \
-    ghcr.io/swedishborgie/lumen:latest-labwc
-```
-
----
-
-## WebRTC and the embedded TURN server
-
-WebRTC requires both peers to be able to reach each other's ICE candidates. When running inside a container (Podman/Docker), the container's virtual NIC IP is not directly reachable from the browser on the host, so direct ICE candidates fail.
-
-Lumen includes an **embedded TURN server** (port 3478/udp) that acts as a relay. Both the browser and lumen itself connect to it as TURN clients. The relay address is `127.0.0.1` (localhost), which is always reachable from the host as long as you map the ports.
-
-Required port mappings:
-
-| Port          | Protocol | Purpose                            |
-| ------------- | -------- | ---------------------------------- |
-| `8080`        | TCP      | HTTP server + WebSocket signaling  |
-| `3478`        | UDP      | TURN control (allocation requests) |
-| `50000–50010` | UDP      | TURN relay data channels           |
-
-The browser receives TURN credentials automatically via `/api/config` — no manual configuration required.
-
-To **disable** the TURN server (e.g. if lumen is accessed directly on the host without containers):
-
-```bash
-podman run ... -e LUMEN_TURN_PORT=0 ghcr.io/swedishborgie/lumen:latest-labwc
-```
-
----
-
-## What's inside
-
-### labwc image (`DESKTOP=labwc`, default)
-
-| Component          | Purpose                                                     |
-| ------------------ | ----------------------------------------------------------- |
-| `lumen`            | The compositor/streamer binary                              |
-| `labwc`            | Inner Wayland compositor (the desktop you stream)           |
-| `xwayland`         | XWayland bridge for X11 apps inside labwc                   |
-| `firefox`          | Browser — auto-started by labwc on launch                   |
-| `foot`             | Terminal emulator — available in the labwc right-click menu |
-| `xclock` / `xeyes` | X11 test utilities (`x11-apps` package)                     |
-| `pipewire`         | Audio server for audio capture                              |
-
-### KDE image (`DESKTOP=kde`)
-
-| Component          | Purpose                                       |
-| ------------------ | --------------------------------------------- |
-| `lumen`            | The compositor/streamer binary                |
-| `kwin_wayland`     | KDE window manager / inner Wayland compositor |
-| `plasmashell`      | KDE Plasma desktop shell                      |
-| `xwayland`         | XWayland bridge for X11 apps                  |
-| `firefox`          | Browser — auto-started on launch              |
-| `konsole`          | KDE terminal emulator                         |
-| `xclock` / `xeyes` | X11 test utilities (`x11-apps` package)       |
-| `pipewire`         | Audio server for audio capture                |
-
-> **Gamepad support** requires passing `/dev/uinput` to the container (see [Gamepad passthrough](#gamepad--joystick-passthrough) above).
-
----
-
-## Accessing the stream
-
-Once the container is running, open a browser on the host and navigate to:
-
-```
-http://localhost:8080
-```
-
-You will see the Lumen web UI. Click **Connect** to start receiving the WebRTC video stream of the desktop.
-
----
-
-## Testing X11 apps
-
-Open a terminal (foot in labwc, Konsole in KDE) and run:
-
-```bash
-xclock &
-xeyes &
-```
-
-Both apps should appear as X11 windows rendered via XWayland inside the labwc session.
-
----
-
-## Environment variables
-
-| Variable                 | Default           | Description                                                                                                                                                               |
-| ------------------------ | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DESKTOP`                | `labwc`           | Desktop environment — `labwc` or `kde`. Set at image build time; can be overridden at runtime with `-e DESKTOP=kde` when using an image built with the matching packages. |
-| `LUMEN_BIND`             | `0.0.0.0:8080`    | HTTP server bind address                                                                                                                                                  |
-| `LUMEN_DRI_NODE`         | _(auto-detected)_ | Override the DRI render node (e.g. `/dev/dri/renderD128`)                                                                                                                 |
-| `LUMEN_TURN_PORT`        | `3478`            | TURN server UDP port. Set to `0` to disable.                                                                                                                              |
-| `LUMEN_TURN_EXTERNAL_IP` | `127.0.0.1`       | IP advertised as the TURN relay address. Change to the host LAN IP for remote access.                                                                                     |
-| `LUMEN_TURN_USERNAME`    | `lumen`           | TURN credential username                                                                                                                                                  |
-| `LUMEN_TURN_PASSWORD`    | `lumenpass`       | TURN credential password                                                                                                                                                  |
-| `LUMEN_TURN_MIN_PORT`    | `50000`           | Start of TURN relay UDP port range                                                                                                                                        |
-| `LUMEN_TURN_MAX_PORT`    | `50010`           | End of TURN relay UDP port range                                                                                                                                          |
-
----
-
-## Remote access (LAN / internet)
-
-To allow WebRTC connections from other machines, set `LUMEN_TURN_EXTERNAL_IP` to the host's reachable IP:
-
-```bash
-podman run --rm -it \
-    --device /dev/dri \
-    --security-opt label=disable \
-    --network host \
-    -e LUMEN_TURN_EXTERNAL_IP=192.168.1.100 \
-    ghcr.io/swedishborgie/lumen:latest-labwc
-```
-
----
+All three images run as a non-root `user` by default. The one wrinkle is the
+Hyprland **nested** mode, which needs to write into the host session's
+`$XDG_RUNTIME_DIR` (owned by your host user). Run it with `--userns=keep-id` so
+the container's `user` maps to your host user — see `hyprland/README.md`.
 
 ## SELinux / AppArmor note
 
-On hosts with SELinux or AppArmor enforcement, GPU device passthrough may require:
+On SELinux hosts (e.g. Fedora, NixOS with SELinux), bind mounts of host
+directories need the `:z`/`:Z` label suffix, as shown above. On AppArmor hosts
+this is generally not required.
 
-```bash
---security-opt label=disable   # SELinux
---security-opt apparmor=unconfined  # AppArmor
+## Ports
+
+| Port            | Proto | Purpose                          |
+| --------------- | ----- | -------------------------------- |
+| 8080            | tcp   | lumen HTTP + WebRTC signaling    |
+| 3478            | udp/tcp | embedded TURN (control + relay) |
+| 50000–50010     | udp   | TURN relay data range            |
+
+## E2E smoke test
+
+The images include `lumen-e2e-fixture`, a deterministic Wayland client used by
+CI to verify the stream without a real desktop session:
+
+```sh
+podman run --rm --network host \
+  -e E2E_NO_COMPOSITOR=1 -e E2E_FIXTURE_TIMER=1 \
+  lumen:labwc --no-launch-filter
 ```
 
----
-
-## Building from Source
-
-If you need to build the image locally (e.g. to test local changes), use the Dockerfile in the repository root:
-
-```bash
-# labwc (lightweight Wayland compositor)
-podman build -f docker/Dockerfile -t lumen:latest .
-
-# KDE Plasma 6 (kwin_wayland + plasmashell)
-podman build --build-arg DESKTOP=kde -f docker/Dockerfile -t lumen:kde .
-```
-
-The build has three stages:
-
-1. **planner** — runs `cargo chef prepare` to compute a dependency recipe
-2. **builder** — compiles all Rust and native C/C++ dependencies, then the application
-3. **runtime** — minimal Ubuntu image with the selected desktop, XWayland, Firefox, PipeWire, and the compiled `lumen` binary
-
-> **Tip:** The first build takes a while (Rust + Smithay + FFmpeg bindings). Subsequent builds that only change application source skip the dependency compilation step entirely — Podman reuses the cached layer.
-
-> **KDE and systemd:** KDE Plasma 6's `startplasma-wayland` automatically detects whether systemd is available and falls back to direct launch mode when it is not (the normal case inside a container).
+This is what the `docker-e2e` CI job runs.

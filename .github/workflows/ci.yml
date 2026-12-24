@@ -347,7 +347,11 @@ jobs:
         env:
           XDG_RUNTIME_DIR: /run/user/1000
         run: |
-          mkdir -p "$XDG_RUNTIME_DIR"
+          # The runner's user-owned runtime dir may not exist yet; create it
+          # with sudo since PipeWire/lumen need it for sockets.
+          sudo mkdir -p "$XDG_RUNTIME_DIR"
+          sudo chown "$(id -u):$(id -g)" "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
           # PipeWire graph (headless; audio tests may still fail, that's OK).
           pipewire & sleep 2
           pipewire-pulse & sleep 1

@@ -104,8 +104,10 @@ jobs:
         with:
           node-version: 22
 
+      # Glob, not the bare directory: `node --test tests/` resolves "tests"
+      # as a module entry point and fails with MODULE_NOT_FOUND.
       - name: Run web tests
-        run: node --test tests/
+        run: node --test 'tests/*.test.mjs'
 
   # ─────────────────────────────────────────────────────────────────────────────
   # Build the release Docker image (labwc variant) as a smoke test. The GHA

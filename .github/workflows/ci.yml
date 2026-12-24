@@ -24,62 +24,60 @@ concurrency:
 
 jobs:
   # ─────────────────────────────────────────────────────────────────────────────
+  # Classify the PR's changed paths once so heavy jobs can skip when the change
+  # cannot affect them (docs-only, or pure browser-client edits). The `unit` and
+  # `web` jobs always run; docker/e2e/coverage/smoke gate on this output.
+  # ─────────────────────────────────────────────────────────────────────────────
+  changes:
+    name: Classify changed paths
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      docker: ${{ steps.filter.outputs.docker }}
+      web: ${{ steps.filter.outputs.web }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          # dorny/paths-filter needs fetch-depth to diff against the base.
+          fetch-depth: 0
+      - name: Filter paths
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            rust:
+              - '**/*.rs'
+              - '**/Cargo.toml'
+              - '**/Cargo.lock'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+            docker:
+              - 'docker/**'
+              - '.github/workflows/ci.yml'
+            web:
+              - 'web/**'
+              - 'tests/**'
+
+  # ─────────────────────────────────────────────────────────────────────────────
   # Unit + integration tests (workspace) and Node web tests.
   # E2E tests are #[ignore]d by default, so they skip here automatically.
   # ─────────────────────────────────────────────────────────────────────────────
   unit:
     name: Unit Tests
     runs-on: ubuntu-latest
+    # Rust sources or CI config changed (or not a PR) — otherwise skip; nothing
+    # in a docs-only or web-only change can break the workspace build.
+    if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
+    needs: changes
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
-      # Pinned so the fmt/clippy gate matches docker/Dockerfile (rustup 1.98);
-      # a floating `stable` can reformat differently across releases.
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.98.0
-        with:
-          components: clippy, rustfmt
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-
-      # Mirrors the builder stage of docker/Dockerfile (apt package names).
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            cmake \
-            nasm \
-            clang \
-            libclang-dev \
-            llvm \
-            libwayland-dev \
-            libxkbcommon-dev \
-            libpixman-1-dev \
-            libegl-dev \
-            libgles2-mesa-dev \
-            libgbm-dev \
-            libdrm-dev \
-            libinput-dev \
-            libevdev-dev \
-            libudev-dev \
-            libpipewire-0.3-dev \
-            libspa-0.2-dev \
-            libopus-dev \
-            libx264-dev \
-            libva-dev \
-            libavcodec-dev \
-            libavformat-dev \
-            libavutil-dev \
-            libavfilter-dev \
-            libavdevice-dev \
-            libswscale-dev \
-            libswresample-dev \
-            libpam0g-dev \
-            libssl-dev \
-            ffmpeg
+      - name: Setup Rust + dependencies
+        uses: ./.github/actions/setup-rust
 
       # Fail fast on formatting drift before paying for clippy + tests.
       - name: Rustfmt
@@ -132,6 +130,7 @@ jobs:
   web:
     name: Web Tests
     runs-on: ubuntu-latest
+    # Always run: browser client edits are the common case and this job is cheap.
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -161,37 +160,23 @@ jobs:
   # entrypoint already starts PipeWire inside the container, so the audio test's
   # pw-play exec lands in lumen's own PipeWire graph — no sidecar needed.
   # ─────────────────────────────────────────────────────────────────────────────
+  # Heavy jobs: skip for docs-only changes (paths-ignore above) and for pure
+  # web/client edits — the browser client cannot affect the Rust build, image,
+  # or e2e suite.
   docker-e2e:
     name: Docker Image + E2E Tests
     runs-on: ubuntu-latest
+    # Skip for docs-only or pure web/client changes: neither can affect the
+    # Rust image build or the e2e suite. Gated on the `changes` job.
+    if: github.event_name != 'pull_request' || needs.changes.outputs.docker == 'true'
+    needs: [changes]
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
       # Pinned to match the unit job and docker/Dockerfile (see comment there).
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.98.0
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-
-      # Same system deps as the unit job (the e2e crate links against the
-      # workspace libs to build its test harness), plus ffmpeg for the decode
-      # assertions and pw-tools/pipewire for the audio-source container.
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config cmake nasm clang libclang-dev llvm \
-            libwayland-dev libxkbcommon-dev libpixman-1-dev \
-            libegl-dev libgles2-mesa-dev libgbm-dev libdrm-dev \
-            libinput-dev libevdev-dev libudev-dev \
-            libpipewire-0.3-dev libspa-0.2-dev \
-            libopus-dev libx264-dev libva-dev \
-            libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
-            libavdevice-dev libswscale-dev libswresample-dev \
-            libpam0g-dev libssl-dev \
-            ffmpeg
+      - name: Setup Rust + dependencies
+        uses: ./.github/actions/setup-rust
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -294,20 +279,18 @@ jobs:
   # fail on a headless runner (audio needs a configured PipeWire graph; the
   # RTT test is timing-sensitive) — they are allowed to fail via continue-on-error.
   # ─────────────────────────────────────────────────────────────────────────────
+  # Heavy job: same gating as docker-e2e (see comment there).
   coverage-e2e:
     name: Coverage (unit + e2e)
     runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
+    needs: [changes]
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.98.0
-        with:
-          components: clippy, rustfmt
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+      - name: Setup Rust + dependencies
+        uses: ./.github/actions/setup-rust
 
       # Same system deps as the unit job, plus a PipeWire stack so the audio
       # path and the pw-play side command work on the runner itself. On Ubuntu
@@ -530,9 +513,12 @@ jobs:
   # where a package bump, config change, or base image update silently breaks a
   # variant that the fixture-based e2e job above does not cover.
   # ─────────────────────────────────────────────────────────────────────────────
+  # Heavy job: same gating as docker-e2e (see comment there).
   docker-variant-smoke:
     name: Desktop Variant Smoke Tests
     runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || needs.changes.outputs.docker == 'true'
+    needs: [changes]
     strategy:
       fail-fast: false
       matrix:

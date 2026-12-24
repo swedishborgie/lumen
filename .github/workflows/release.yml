@@ -42,7 +42,9 @@ jobs:
 
       # Each variant Dockerfile is self-contained (inline planner+builder
       # stages) and takes LUMEN_VERSION as a build arg; cargo-chef keeps the
-      # long-lived dependency layer cached across runs.
+      # long-lived dependency layer cached across runs. The GHA cache scopes
+      # match ci.yml, so release builds reuse the layers CI already warmed
+      # instead of doing a cold full compile on every tag.
       - name: Build and push (labwc)
         uses: docker/build-push-action@v6
         with:
@@ -54,6 +56,8 @@ jobs:
           tags: |
             ghcr.io/swedishborgie/lumen:${{ steps.version.outputs.VERSION }}-labwc
             ghcr.io/swedishborgie/lumen:latest-labwc
+          cache-from: type=gha,scope=lumen-docker-labwc
+          cache-to: type=gha,scope=lumen-docker-labwc,mode=max
 
       - name: Build and push (kde)
         uses: docker/build-push-action@v6
@@ -68,6 +72,8 @@ jobs:
             ghcr.io/swedishborgie/lumen:latest
             ghcr.io/swedishborgie/lumen:${{ steps.version.outputs.VERSION }}-kde
             ghcr.io/swedishborgie/lumen:latest-kde
+          cache-from: type=gha,scope=lumen-docker-kde
+          cache-to: type=gha,scope=lumen-docker-kde,mode=max
 
   # ─────────────────────────────────────────────────────────────────────────────
   # Build the .deb package and attach it to the GitHub Release.

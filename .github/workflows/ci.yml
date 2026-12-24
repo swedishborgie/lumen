@@ -104,6 +104,24 @@ jobs:
         # See .cargo/config.toml for the `cov` alias.
         run: cargo cov --fail-under-regions 34
 
+      - name: Export coverage for Codecov
+        # Produce the Codecov custom-coverage JSON (same ingestion format as
+        # daytripper's go coverprofile upload). Excludes the e2e harness crates.
+        run: |
+          cargo llvm-cov report \
+            --workspace \
+            --ignore-filename-regex 'lumen-e2e|lumen-e2e-fixture' \
+            --codecov \
+            --output-path codecov.json
+
+      - name: Upload coverage reports to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          slug: swedishborgie/lumen
+          files: codecov.json
+          fail_ci_if_error: false
+
       - name: Unit tests
         run: cargo test --workspace
 
@@ -396,7 +414,26 @@ jobs:
       - name: Combined coverage report
         run: cargo llvm-cov report --workspace --ignore-filename-regex 'lumen-e2e|lumen-e2e-fixture' --summary-only --fail-under-regions 38
 
-      - name: Upload combined coverage
+      - name: Export combined coverage for Codecov
+        # Upload the unit+e2e merged profile so Codecov reflects the true
+        # coverage of shipped code, not just the unit-test subset.
+        run: |
+          cargo llvm-cov report \
+            --workspace \
+            --ignore-filename-regex 'lumen-e2e|lumen-e2e-fixture' \
+            --codecov \
+            --output-path codecov-combined.json
+
+      - name: Upload combined coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          slug: swedishborgie/lumen
+          files: codecov-combined.json
+          flags: e2e
+          fail_ci_if_error: false
+
+      - name: Upload combined coverage artifact
         if: always()
         uses: actions/upload-artifact@v5
         with:

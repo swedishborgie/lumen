@@ -15,5 +15,6 @@ pub mod types;
 pub use desktop_access::{BrowserOrigin, DesktopAccess};
 pub use server::WebServer;
 pub use types::{
-    AuthConfig, IceServerConfig, ServerCapabilities, Space, SpaceRequest, Spaces, WebServerConfig,
+    AuthConfig, IceServerConfig, ServerCapabilities, WebServerConfig, Workspace, WorkspaceList,
+    WorkspaceRequest,
 };

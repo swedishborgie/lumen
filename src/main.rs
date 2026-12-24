@@ -21,7 +21,7 @@ struct DesktopSource {
     nested_input: Option<lumen_compositor::InputSender>,
     cursor: ReplayMessage,
     clipboard: ReplayMessage,
-    spaces: Option<tokio::sync::mpsc::Sender<lumen_web::SpaceRequest>>,
+    spaces: Option<tokio::sync::mpsc::Sender<lumen_web::WorkspaceRequest>>,
 }
 
 #[tokio::main]

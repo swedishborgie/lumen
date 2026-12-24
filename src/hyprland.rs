@@ -24,7 +24,7 @@ use wayland_protocols_wlr::screencopy::v1::client::{
 pub struct Source {
     pub size: (u32, u32),
     pub frames: broadcast::Receiver<CapturedFrame>,
-    pub spaces: Option<mpsc::Sender<lumen_web::SpaceRequest>>,
+    pub spaces: Option<mpsc::Sender<lumen_web::WorkspaceRequest>>,
 }
 
 impl Source {
@@ -91,7 +91,7 @@ impl Source {
 
 struct Controls<'a> {
     desktop: spaces::Desktop,
-    requests: &'a mut mpsc::Receiver<lumen_web::SpaceRequest>,
+    requests: &'a mut mpsc::Receiver<lumen_web::WorkspaceRequest>,
     output: String,
     keyframe: Arc<AtomicBool>,
 }
@@ -103,7 +103,7 @@ impl Controls<'_> {
         capture: &mut Capture,
         queue: &mut EventQueue<Capture>,
         time: u32,
-    ) -> Result<lumen_web::Spaces> {
+    ) -> Result<lumen_web::WorkspaceList> {
         let target = self.desktop.output_for_space(id)?;
         // Prepare the new source first. If opening it fails, keep streaming from the old one.
         let replacement = if target == self.output {
@@ -324,10 +324,7 @@ impl Capture {
             }
         }
         queue.dispatch_pending(self)?;
-        ensure!(
-            !self.lost_output,
-            "selected Hyprland monitor was disconnected"
-        );
+        ensure!(!self.lost_output, "selected monitor was disconnected");
         Ok(())
     }
 
@@ -463,29 +460,56 @@ impl Dispatch<frame::ZwlrScreencopyFrameV1, ()> for Capture {
         qh: &QueueHandle<Self>,
     ) {
         let complete = match event {
-            frame::Event::Buffer { format: WEnum::Value(pixel), width, height, stride } => {
+            frame::Event::Buffer {
+                format: WEnum::Value(pixel),
+                width,
+                height,
+                stride,
+            } => {
                 state.format = Some((pixel, width, height, stride));
                 return;
             }
             frame::Event::BufferDone => {
                 let copy = (|| {
-                    let format = state.format.context("compositor did not advertise an SDR SHM format")?;
+                    let format = state
+                        .format
+                        .context("compositor did not advertise an SDR SHM format")?;
                     if state.buffer.as_ref().is_none_or(|b| b.format != format) {
-                        state.buffer = Some(Buffer::new(format, state.shm.as_ref().context("missing wl_shm")?, qh)?);
+                        state.buffer = Some(Buffer::new(
+                            format,
+                            state.shm.as_ref().context("missing wl_shm")?,
+                            qh,
+                        )?);
                     }
-                    frame.copy(&state.buffer.as_ref().context("missing capture buffer")?.proxy);
+                    frame.copy(
+                        &state
+                            .buffer
+                            .as_ref()
+                            .context("missing capture buffer")?
+                            .proxy,
+                    );
                     state.size = (format.1, format.2);
                     Ok(())
                 })();
-                if copy.is_ok() { return; }
+                if copy.is_ok() {
+                    return;
+                }
                 copy
             }
-            frame::Event::Flags { flags: WEnum::Value(flags) } => {
+            frame::Event::Flags {
+                flags: WEnum::Value(flags),
+            } => {
                 state.inverted = flags.contains(frame::Flags::YInvert);
                 return;
             }
             frame::Event::Ready { .. } => Ok(()),
+<<<<<<< HEAD
             frame::Event::Failed => Err(anyhow::anyhow!("Hyprland refused screencopy; check whether the session is locked or the monitor is asleep")),
+=======
+            frame::Event::Failed => Err(anyhow::anyhow!(
+                "screencopy was refused; the session may be locked or the monitor asleep"
+            )),
+>>>>>>> 2b0b043 (fixup! refactor(web): rename space types to workspace terminology)
             _ => return,
         };
         frame.destroy();

@@ -76,26 +76,32 @@ impl Default for ServerCapabilities {
     }
 }
 
-/// An existing compositor workspace, not a new virtual desktop.
+/// One workspace of the desktop being mirrored — not a virtual desktop that
+/// lumen creates. The wire shape is part of the browser protocol; only the
+/// Rust names are backend-neutral.
 #[derive(Debug, serde::Serialize)]
-pub struct Space {
+pub struct Workspace {
     pub id: i32,
     pub name: String,
     pub monitor: String,
     pub windows: usize,
 }
 
-/// The available spaces and the one currently visible in the stream.
+/// The available workspaces and the one currently visible in the stream.
 #[derive(Debug, serde::Serialize)]
-pub struct Spaces {
+pub struct WorkspaceList {
     pub active: Option<i32>,
-    pub spaces: Vec<Space>,
+    /// Serialised as `"spaces"` for protocol compatibility with the browser.
+    #[serde(rename = "spaces")]
+    pub workspaces: Vec<Workspace>,
 }
 
-/// Command sent from an authenticated viewer to the attached desktop.
-pub struct SpaceRequest {
+/// Command sent from an authenticated viewer to the attached desktop, asking
+/// it to list or switch to a workspace. The attached backend decides what a
+/// "workspace" means (currently Hyprland).
+pub struct WorkspaceRequest {
     pub select: Option<i32>,
-    pub reply: tokio::sync::oneshot::Sender<Result<Spaces, String>>,
+    pub reply: tokio::sync::oneshot::Sender<Result<WorkspaceList, String>>,
 }
 
 /// Configuration for the HTTP + WebSocket server.
@@ -121,7 +127,7 @@ pub struct WebServerConfig {
     /// Require a trusted signaling origin and one viewer for an attached desktop.
     pub desktop_access: Option<crate::DesktopAccess>,
     /// Workspace commands, if the selected desktop supports them.
-    pub spaces: Option<tokio::sync::mpsc::Sender<SpaceRequest>>,
+    pub spaces: Option<tokio::sync::mpsc::Sender<WorkspaceRequest>>,
     /// Hostname shown in the browser tab title and PWA app name.
     pub hostname: String,
     /// Optional graceful-shutdown signal. When the sender is dropped or sends,

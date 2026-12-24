@@ -250,6 +250,161 @@ jobs:
           if-no-files-found: ignore
 
   # ─────────────────────────────────────────────────────────────────────────────
+  # Coverage including the e2e happy paths.
+  #
+  # The unit job measures coverage from `cargo test` alone; the compositor,
+  # encoder, audio, and task-wiring code only runs when a real Wayland client
+  # connects and streams. This job closes that gap:
+  #
+  #   1. Run the unit tests under cargo-llvm-cov --no-report (instrumented test
+  #      harnesses + profraws), then separately `cargo build` the lumen and
+  #      fixture binaries with -C instrument-coverage so they can be run as
+  #      real processes.
+  #   2. Start PipeWire, the fixture app, and the instrumented lumen binary
+  #      directly on the runner (no docker). LLVM_PROFILE_FILE makes lumen
+  #      write a .profraw when it exits.
+  #   3. Run the e2e suite against it in LUMEN_E2E_MODE=direct — side commands
+  #      (pw-play, fixture event log) run on this machine instead of via docker.
+  #   4. Stop lumen gracefully so its profraw flushes, then `cargo llvm-cov
+  #      report --workspace` merges every profraw and prints combined coverage.
+  #
+  # The runner has no GPU; lumen falls back to the CPU/Pixman render path,
+  # which is exactly what we want covered here. Two e2e tests are expected to
+  # fail on a headless runner (audio needs a configured PipeWire graph; the
+  # RTT test is timing-sensitive) — they are allowed to fail via continue-on-error.
+  # ─────────────────────────────────────────────────────────────────────────────
+  coverage-e2e:
+    name: Coverage (unit + e2e)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.0
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      # Same system deps as the unit job, plus pipewire/wireplumber/pw-tools so
+      # the audio path and pw-play side command work on the runner itself.
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config cmake nasm clang libclang-dev llvm \
+            libwayland-dev libxkbcommon-dev libpixman-1-dev \
+            libegl-dev libgles2-mesa-dev libgbm-dev libdrm-dev \
+            libinput-dev libevdev-dev libudev-dev \
+            libpipewire-0.3-dev libspa-0.2-dev \
+            libopus-dev libx264-dev libva-dev \
+            libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
+            libavdevice-dev libswscale-dev libswresample-dev \
+            libpam0g-dev libssl-dev \
+            ffmpeg pipewire wireplumber pipewire-pulse pw-tools dbus-x11
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      # Step 1a: instrumented unit-test run (test harnesses + profraws).
+      - name: Unit tests under coverage instrumentation
+        run: cargo llvm-cov --workspace --no-report
+
+      # Step 1b: build the real lumen + fixture binaries with coverage
+      # instrumentation so they can run as processes (cargo llvm-cov --no-report
+      # only builds test harnesses, not runnable binaries).
+      - name: Build instrumented binaries
+        env:
+          RUSTFLAGS: -C instrument-coverage
+        run: cargo build -p lumen --bin lumen -p lumen-e2e-fixture --bin lumen-e2e-fixture
+
+      # Step 2: bring up PipeWire and the instrumented lumen + fixture.
+      - name: Start instrumented lumen + fixture
+        env:
+          XDG_RUNTIME_DIR: /run/user/1000
+        run: |
+          mkdir -p "$XDG_RUNTIME_DIR"
+          # PipeWire graph (headless; audio tests may still fail, that's OK).
+          pipewire & sleep 2
+          pipewire-pulse & sleep 1
+          wireplumber & sleep 2
+          pw-cli ls Node >/dev/null 2>&1 || true
+
+          # Resolve the instrumented binaries (cargo puts them in target/debug).
+          LUMEN_BIN=target/debug/lumen
+          FIXTURE_BIN=target/debug/lumen-e2e-fixture
+          echo "lumen: $LUMEN_BIN"; echo "fixture: $FIXTURE_BIN"
+
+          # LLVM_PROFILE_FILE makes the daemon write a .profraw on exit.
+          export LLVM_PROFILE_FILE="$PWD/target/e2e-cov-%p.profraw"
+
+          # Fixture: continuous animation client (timer mode).
+          setsid "$FIXTURE_BIN" --events /tmp/lumen-e2e-fixture-events.jsonl --timer \
+            </dev/null >/tmp/fixture.log 2>&1 &
+          sleep 1
+
+          # Instrumented lumen, auth none, fixture as the only client.
+          # LUMEN_NO_LAUNCH_FILTER lets the fixture connect even though it is
+          # not a descendant of the launched process tree.
+          setsid env LUMEN_NO_LAUNCH_FILTER=true "$LUMEN_BIN" \
+            --auth none \
+            --launch "$FIXTURE_BIN --events /tmp/lumen-e2e-fixture-events.jsonl --timer" \
+            </dev/null >/tmp/lumen-cov.log 2>&1 &
+
+          # Wait for the signaling endpoint.
+          reachable=0
+          for i in $(seq 1 60); do
+            if curl -sf -o /dev/null --max-time 2 http://127.0.0.1:8080/; then
+              echo "lumen reachable after ${i}s"
+              reachable=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$reachable" -ne 1 ]; then
+            echo "instrumented lumen never became reachable on :8080" >&2
+            tail -30 /tmp/lumen-cov.log
+            exit 1
+          fi
+
+      # Step 3: run the e2e suite in direct mode against the instrumented server.
+      # Audio + RTT tests are timing/hardware sensitive on a headless runner;
+      # allow them to fail without failing the job.
+      - name: Run e2e tests (direct mode)
+        continue-on-error: true
+        env:
+          LUMEN_E2E_URL: ws://127.0.0.1:8080/ws/signal
+          LUMEN_E2E_MODE: direct
+          XDG_RUNTIME_DIR: /run/user/1000
+        run: cargo test -p lumen-e2e --test e2e -- --ignored --nocapture --test-threads=1
+
+      # Step 4: stop lumen gracefully so its profraw flushes, then report.
+      - name: Stop lumen and merge coverage
+        env:
+          XDG_RUNTIME_DIR: /run/user/1000
+        run: |
+          # SIGINT triggers the graceful shutdown path (flushes profraw).
+          pkill -INT -f 'target/debug/lumen --auth' || true
+          sleep 5
+          pkill -f 'target/debug/lumen-e2e-fixture' || true
+          ls -la target/e2e-cov-*.profraw 2>/dev/null || echo "no e2e profraws found"
+
+      - name: Combined coverage report
+        run: cargo llvm-cov report --workspace --ignore-filename-regex 'lumen-e2e|lumen-e2e-fixture' --summary-only --fail-under-regions 38
+
+      - name: Upload combined coverage
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: coverage-combined
+          path: target/llvm-cov-target/coverage.jsonl
+          if-no-files-found: ignore
+
+  # ─────────────────────────────────────────────────────────────────────────────
   # Desktop-variant smoke tests: build each supported desktop image (labwc, KDE,
   # Hyprland) and verify the desktop actually comes up. This catches regressions
   # where a package bump, config change, or base image update silently breaks a

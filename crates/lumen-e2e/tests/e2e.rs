@@ -31,6 +31,76 @@ fn container_cmd() -> std::process::Command {
     std::process::Command::new(bin)
 }
 
+/// How the e2e tests reach the environment around the lumen server.
+///
+/// * `container` (default): lumen runs inside a container; side commands go
+///   through `<runtime> exec <container>` and files are copied with `cp`.
+///   This is the mode the docker-e2e CI job uses.
+/// * `direct`: lumen runs as a local process (typically an instrumented binary
+///   under cargo-llvm-cov); side commands run directly on this machine. Set
+///   `LUMEN_E2E_MODE=direct` to select it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum E2eMode {
+    Container,
+    Direct,
+}
+
+fn e2e_mode() -> E2eMode {
+    match std::env::var("LUMEN_E2E_MODE").unwrap_or_default().as_str() {
+        "direct" => E2eMode::Direct,
+        _ => E2eMode::Container,
+    }
+}
+
+/// Spawn a shell command inside the lumen environment (container or host).
+///
+/// In container mode this is `<runtime> exec [-e ENV=val]... <container> ...`;
+/// in direct mode the command runs on this machine with the given env vars.
+fn e2e_exec(args: &[&str], envs: &[(&str, &str)]) -> std::process::Command {
+    match e2e_mode() {
+        E2eMode::Container => {
+            let mut cmd = container_cmd();
+            cmd.arg("exec");
+            for (k, v) in envs {
+                cmd.arg("-e").arg(format!("{k}={v}"));
+            }
+            cmd.arg(lumen_container()).args(args);
+            cmd
+        }
+        E2eMode::Direct => {
+            let mut cmd = std::process::Command::new("sh");
+            cmd.arg("-c");
+            // Join with spaces; args are test-controlled constants.
+            cmd.arg(args.join(" "));
+            for (k, v) in envs {
+                cmd.env(k, v);
+            }
+            cmd
+        }
+    }
+}
+
+/// Container name used by the docker-e2e CI job. Overridable for local runs.
+fn lumen_container() -> String {
+    std::env::var("LUMEN_E2E_CONTAINER").unwrap_or_else(|_| "lumen-e2e".to_string())
+}
+
+/// Copy a host file into the lumen environment at `dest`.
+fn e2e_copy(src: &std::path::Path, dest: &str) -> std::process::Command {
+    match e2e_mode() {
+        E2eMode::Container => {
+            let mut cmd = container_cmd();
+            cmd.arg("cp").arg(src).arg(format!("{}:{dest}", lumen_container()));
+            cmd
+        }
+        E2eMode::Direct => {
+            let mut cmd = std::process::Command::new("cp");
+            cmd.arg(src).arg(dest);
+            cmd
+        }
+    }
+}
+
 /// Wait for the server to become reachable (HTTP or WS).
 async fn wait_for_server(url: &str, timeout: Duration) -> bool {
     let deadline = tokio::time::Instant::now() + timeout;
@@ -269,11 +339,9 @@ async fn e2e_connect_and_receive_media() {
 ///
 /// Generates a minimal 440 Hz mono 16-bit 48 kHz WAV on the host and copies it
 /// in via `podman cp`. Skipped if the file already exists in the container.
-fn ensure_tone_wav(container: &str) {
+fn ensure_tone_wav(_container: &str) {
     // Check if already present.
-    let check = container_cmd()
-        .args(["exec", container, "test", "-f", "/tmp/tone.wav"])
-        .output();
+    let check = e2e_exec(&["test", "-f", "/tmp/tone.wav"], &[]).output();
     if let Ok(o) = check {
         if o.status.success() {
             return;
@@ -320,17 +388,10 @@ fn ensure_tone_wav(container: &str) {
 
     let tmp = std::env::temp_dir().join("lumen-e2e-tone.wav");
     std::fs::write(&tmp, &wav).expect("write temp tone.wav");
-    let cp = container_cmd()
-        .args([
-            "cp",
-            tmp.to_str().unwrap(),
-            &format!("{container}:/tmp/tone.wav"),
-        ])
-        .output()
-        .expect("container cp tone.wav");
+    let cp = e2e_copy(&tmp, "/tmp/tone.wav").output().expect("cp tone.wav");
     assert!(
         cp.status.success(),
-        "failed to copy tone.wav into container: {}",
+        "failed to copy tone.wav into lumen environment: {}",
         String::from_utf8_lossy(&cp.stderr)
     );
     let _ = std::fs::remove_file(&tmp);
@@ -347,16 +408,13 @@ fn ensure_tone_wav(container: &str) {
 #[ignore = "requires a running lumen container with PipeWire"]
 async fn e2e_audio_with_source() {
     let url = signal_url();
-    let container = std::env::var("LUMEN_E2E_AUDIO_CONTAINER")
-        .or_else(|_| std::env::var("LUMEN_E2E_CONTAINER"))
-        .unwrap_or_else(|_| "lumen-e2e".into());
     assert!(
         wait_for_server(&url, Duration::from_secs(30)).await,
         "lumen server not reachable at {url}"
     );
 
     // Ensure the sine-wave source file exists before connecting.
-    ensure_tone_wav(&container);
+    ensure_tone_wav("");
 
     let sink = MetricsSink::new();
     let (mut conn, _session_id) = connect_and_handshake(&url, sink).await.expect("handshake");
@@ -375,20 +433,29 @@ async fn e2e_audio_with_source() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
-    // Start a sine wave player inside the container (routes to default sink,
-    // which lumen has set to lumen_capture).
-    let play = container_cmd()
-        .args([
-            "exec",
-            "-e",
-            "XDG_RUNTIME_DIR=/run/user/1000",
-            "-d",
-            &container,
-            "pw-play",
-            "/tmp/tone.wav",
-        ])
-        .output()
-        .expect("start pw-play in container");
+    // Start a sine wave player inside the lumen environment (routes to default
+    // sink, which lumen has set to lumen_capture).
+    let mut play_cmd = match e2e_mode() {
+        E2eMode::Container => {
+            let mut cmd = container_cmd();
+            cmd.args([
+                "exec",
+                "-d", // detach: pw-play runs in background inside the container
+                "-e",
+                "XDG_RUNTIME_DIR=/run/user/1000",
+            ]);
+            cmd.arg(lumen_container());
+            cmd.args(["pw-play", "/tmp/tone.wav"]);
+            cmd
+        }
+        E2eMode::Direct => {
+            let mut cmd = std::process::Command::new("pw-play");
+            cmd.args(["/tmp/tone.wav"]);
+            cmd.env("XDG_RUNTIME_DIR", "/run/user/1000");
+            cmd
+        }
+    };
+    let play = play_cmd.output().expect("start pw-play in lumen environment");
     if !play.status.success() {
         eprintln!(
             "WARN: pw-play failed to start (is /tmp/tone.wav present?): {}",
@@ -414,9 +481,7 @@ async fn e2e_audio_with_source() {
     }
 
     // Stop the player.
-    let _ = container_cmd()
-        .args(["exec", &container, "pkill", "-f", "pw-play"])
-        .output();
+    let _ = e2e_exec(&["pkill", "-f", "pw-play"], &[]).output();
 
     assert!(
         audio_packets > 0,
@@ -474,22 +539,16 @@ const FIXTURE_EVENTS: &str = "/tmp/lumen-e2e-fixture-events.jsonl";
 
 /// Truncate the fixture events file so each test starts clean.
 fn fixture_clear_events() {
-    let _ = container_cmd()
-        .args([
-            "exec",
-            "lumen-e2e",
-            "sh",
-            "-c",
-            ": > /tmp/lumen-e2e-fixture-events.jsonl",
-        ])
-        .output();
+    let _ = e2e_exec(
+        &["sh", "-c", ": > /tmp/lumen-e2e-fixture-events.jsonl"],
+        &[],
+    )
+    .output();
 }
 
-/// Read the fixture's event log from the container and return parsed lines.
+/// Read the fixture's event log from the lumen environment and return parsed lines.
 fn fixture_read_events() -> Vec<serde_json::Value> {
-    let out = container_cmd()
-        .args(["exec", "lumen-e2e", "cat", FIXTURE_EVENTS])
-        .output();
+    let out = e2e_exec(&["cat", FIXTURE_EVENTS], &[]).output();
     let Ok(out) = out else { return vec![] };
     if !out.status.success() {
         return vec![];

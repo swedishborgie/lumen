@@ -161,21 +161,9 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build shared builder stage
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/base.Dockerfile
-          target: builder
-          push: false
-          # load: true imports the built image into the local daemon so the
-          # variant build below can COPY the binaries out of it.
-          load: true
-          tags: lumen-builder
-          cache-from: type=gha,scope=lumen-docker-builder
-          cache-to: type=gha,scope=lumen-docker-builder,mode=max
-
-      - name: Build labwc runtime image
+      # The labwc Dockerfile is self-contained (inline planner+builder stages);
+      # the cargo-chef layers are shared across variants via the GHA cache.
+      - name: Build labwc image
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -267,22 +255,10 @@ jobs:
 
       # The shared builder stage compiles lumen once; each variant copies the
       # binaries out of it. Caching this across runs keeps the smoke tests fast.
-      - name: Build shared builder stage
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/base.Dockerfile
-          target: builder
-          push: false
-          load: true
-          tags: lumen-builder
-          cache-from: type=gha,scope=lumen-docker-builder
-          cache-to: type=gha,scope=lumen-docker-builder,mode=max
-
-      # Build this variant's image with BuildKit caching (reusing the
-      # lumen-builder tag from the step above), then run the smoke test against
-      # it. SKIP_BUILD=1 tells the script to skip its own build steps and just
-      # run + verify the already-tagged image.
+      # Each variant Dockerfile is self-contained (inline planner+builder
+      # stages); cargo-chef layers are shared across variants via the GHA cache,
+      # so this stays fast on rebuilds. SKIP_BUILD=1 tells the smoke script to
+      # skip its own build and just run + verify the already-tagged image.
       - name: Build ${{ matrix.variant }} image
         uses: docker/build-push-action@v6
         with:

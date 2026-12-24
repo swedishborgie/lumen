@@ -68,12 +68,9 @@ wait_proc() {
     return 1
 }
 
-# ── Shared builder stage (compiled once, reused by all variants) ───────────────
-if [ "${SKIP_BUILD:-0}" != "1" ]; then
-    log "Building shared builder stage"
-    "$CONTAINER_CMD" build -q -f docker/base.Dockerfile --target builder \
-        -t lumen-builder . || { echo "builder build failed" >&2; exit 1; }
-fi
+# Each variant Dockerfile is self-contained (inline planner+builder stages), so
+# there is no separate builder-image build step. cargo-chef layers are shared
+# across variants via the container runtime's build cache.
 
 # ── labwc ──────────────────────────────────────────────────────────────────────
 smoke_labwc() {

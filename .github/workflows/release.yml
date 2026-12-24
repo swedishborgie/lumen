@@ -40,29 +40,17 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build shared builder stage
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/base.Dockerfile
-          target: builder
-          push: false
-          # load: true imports the compiled binaries into the local daemon so the
-          # variant builds below can COPY them out; cargo-chef keeps the long-lived
-          # dependency layer cached across runs.
-          load: true
-          tags: lumen-builder
-          build-args: |
-            LUMEN_VERSION=${{ steps.version.outputs.VERSION }}
-          cache-from: type=gha,scope=lumen-docker-builder
-          cache-to: type=gha,scope=lumen-docker-builder,mode=max
-
+      # Each variant Dockerfile is self-contained (inline planner+builder
+      # stages) and takes LUMEN_VERSION as a build arg; cargo-chef keeps the
+      # long-lived dependency layer cached across runs.
       - name: Build and push (labwc)
         uses: docker/build-push-action@v6
         with:
           context: .
           file: docker/Dockerfile.labwc
           push: true
+          build-args: |
+            LUMEN_VERSION=${{ steps.version.outputs.VERSION }}
           tags: |
             ghcr.io/swedishborgie/lumen:${{ steps.version.outputs.VERSION }}-labwc
             ghcr.io/swedishborgie/lumen:latest-labwc
@@ -73,6 +61,8 @@ jobs:
           context: .
           file: docker/Dockerfile.kde
           push: true
+          build-args: |
+            LUMEN_VERSION=${{ steps.version.outputs.VERSION }}
           tags: |
             ghcr.io/swedishborgie/lumen:${{ steps.version.outputs.VERSION }}
             ghcr.io/swedishborgie/lumen:latest

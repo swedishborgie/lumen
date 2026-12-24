@@ -5,16 +5,15 @@ mirroring mode (`lumen --output <OUTPUT>`) can be exercised end to end:
 screencopy capture, virtual-keyboard/pointer input injection, and workspace
 switching over Hyprland's IPC socket.
 
-This is one of three desktop variants built from the same shared builder stage
-(see `docker/base.Dockerfile`); the others are labwc and KDE Plasma.
+This is one of three desktop variants; the others are labwc and KDE Plasma.
+Each variant Dockerfile is self-contained (inline builder stages), with the
+cargo-chef dependency layers shared across variants via the build cache.
 
 ## Build
 
-Two steps — first the shared builder (compiled once, reused by every variant),
-then this variant layers its Arch runtime on top:
+One step:
 
 ```sh
-podman build -f docker/base.Dockerfile --target builder -t lumen-builder .
 podman build -f docker/Dockerfile.hyprland -t lumen:hyprland .
 ```
 

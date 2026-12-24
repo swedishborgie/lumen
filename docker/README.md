@@ -16,22 +16,22 @@ and config differ.
 
 ## Architecture
 
-The build is split so the expensive Rust compile happens **once** and is reused
-by every variant:
+Each **`Dockerfile.<variant>`** is self-contained: it carries its own inline
+`planner` + `builder` stages (Rust toolchain, `cargo chef prepare`/`cook` to
+cache dependencies from `Cargo.lock`, then compiles `lumen` and
+`lumen-e2e-fixture`) followed by a clean-base runtime stage that installs the
+variant's desktop packages and copies the finished binaries out. So one command
+builds one image:
 
-- **`base.Dockerfile`** — two stages (`planner`, `builder`). Installs the Rust
-  toolchain, runs `cargo chef prepare`/`cook` to cache dependencies from
-  `Cargo.lock`, then compiles `lumen` and `lumen-e2e-fixture`. Build it once:
+```sh
+podman build -f docker/Dockerfile.labwc -t lumen:labwc .
+```
 
-  ```sh
-  podman build -f docker/base.Dockerfile --target builder -t lumen-builder .
-  ```
-
-- **`Dockerfile.<variant>`** — starts from clean Ubuntu/Arch, installs the shared
-  runtime deps plus that variant's desktop packages, copies the compiled binaries
-  out of `lumen-builder`, and sets up the desktop config. Each is a small layer
-  on top of the base image OS, so the runtime stays ~1–2 GB instead of shipping
-  the whole toolchain.
+The cargo-chef dependency layers are identical across variants, so BuildKit (or
+the CI GHA cache) reuses them between variant builds — the expensive compile
+happens once per `Cargo.lock` change, not once per variant. The runtime stage
+starts from clean Ubuntu/Arch and only copies binaries out, so images stay
+~1–2 GB instead of shipping the whole toolchain.
 
 This replaces the old monolithic `docker/Dockerfile` + `Dockerfile.packages`.
 
@@ -40,10 +40,6 @@ This replaces the old monolithic `docker/Dockerfile` + `Dockerfile.packages`.
 From the repo root (the COPY paths are relative to the context):
 
 ```sh
-# 1. Shared builder — compile once, reuse for all variants.
-podman build -f docker/base.Dockerfile --target builder -t lumen-builder .
-
-# 2. Pick a variant.
 podman build -f docker/Dockerfile.labwc    -t lumen:labwc     .
 podman build -f docker/Dockerfile.kde      -t lumen:kde       .
 podman build -f docker/Dockerfile.hyprland -t lumen:hyprland  .

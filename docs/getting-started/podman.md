@@ -235,7 +235,6 @@ for the full guide, including the nested-under-host-session and dedicated-GPU
 options. Short version:
 
 ```bash
-podman build -f docker/base.Dockerfile --target builder -t lumen-builder .
 podman build -f docker/Dockerfile.hyprland -t lumen:hyprland .
 
 # Nested under a host Wayland session (--userns=keep-id maps the container user

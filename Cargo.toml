@@ -51,6 +51,7 @@ wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 [package]
 name = "lumen"
 version = "0.1.0"
+publish = false
 license = "MIT"
 description = "A Wayland compositor that streams the desktop to browsers via WebRTC."
 edition = "2021"

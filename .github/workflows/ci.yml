@@ -123,6 +123,31 @@ jobs:
         run: node --test 'tests/*.test.mjs'
 
   # ─────────────────────────────────────────────────────────────────────────────
+  # Supply-chain gate: cargo-deny advisories, licenses, source pins, and bans
+  # per deny.toml at the repo root. Runs on every event (PR and main push) —
+  # a newly published RUSTSEC advisory can break an unchanged tree, so this job
+  # must not be gated on changed paths. It never compiles the workspace, so it
+  # stays cheap even with a cold cache.
+  # ─────────────────────────────────────────────────────────────────────────────
+  supply-chain:
+    name: Supply Chain (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      # The advisory check queries the RustSec DB live; the rest are pure
+      # lockfile/graph analyses. `--all-features` is deliberately omitted: it
+      # would expand feature-gated deps that no build actually enables.
+      - name: Check advisories, licenses, sources, bans
+        run: cargo deny check
+
+  # ─────────────────────────────────────────────────────────────────────────────
   # Build the release Docker image (labwc variant) as a smoke test AND run the
   # end-to-end suite against it. Both live in one job on purpose: they share
   # the same image build, and building it twice (once per job) would double

@@ -1,7 +1,9 @@
 [package]
 name = "lumen-gamepad"
 version = "0.1.0"
+publish = false
 edition = "2021"
+license = "MIT"
 description = "Virtual gamepad device management for the Lumen compositor via Linux uinput"
 
 [dependencies]

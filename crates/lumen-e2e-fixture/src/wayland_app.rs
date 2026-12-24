@@ -851,3 +851,33 @@ pub fn run(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fx_clamps_negative_to_zero() {
+        assert_eq!(fx(-1.0), 0);
+        assert_eq!(fx(-1000.5), 0);
+    }
+
+    #[test]
+    fn fx_truncates_toward_zero() {
+        assert_eq!(fx(10.9), 10);
+        assert_eq!(fx(0.99), 0);
+    }
+
+    #[test]
+    fn fx_clamps_oversized_to_u32_max() {
+        assert_eq!(fx(f64::from(u32::MAX) + 1.0), u32::MAX);
+        assert_eq!(fx(1e20), u32::MAX);
+    }
+
+    #[test]
+    fn fx_passes_through_valid_range() {
+        assert_eq!(fx(0.0), 0);
+        assert_eq!(fx(f64::from(u32::MAX)), u32::MAX);
+        assert_eq!(fx(1920.0), 1920);
+    }
+}

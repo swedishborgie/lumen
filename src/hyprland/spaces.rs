@@ -185,12 +185,111 @@ impl Monitor {
 }
 
 // Encode data as literal bytes. Workspace names never become Lua syntax.
+//
+// Each byte is emitted as a `\ooo` octal escape (Lua's numeric escape form).
+// Note: `{byte:03}` would emit *decimal*, which Lua misreads as octal — e.g.
+// 'h' (104 decimal) would become \104 = octal 68 = 'D'. The `o` suffix is
+// required for correctness.
 fn lua_string(value: &str) -> String {
     use std::fmt::Write as _;
     let mut quoted = String::from("\"");
     for byte in value.bytes() {
-        let _ = write!(quoted, "\\{byte:03}");
+        let _ = write!(quoted, "\\{byte:03o}");
     }
     quoted.push('"');
     quoted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lua_string_encodes_plain_ascii() {
+        // 'h'=150 'e'=145 'l'=154 'o'=157 in octal, wrapped in quotes.
+        assert_eq!(lua_string("hello"), r#""\150\145\154\154\157""#);
+    }
+
+    #[test]
+    fn lua_string_quotes_and_wraps() {
+        // The result is a Lua string literal: wrapped in double quotes.
+        let out = lua_string("a\"b");
+        assert!(out.starts_with('"') && out.ends_with('"'));
+        // The embedded quote (0x22) is escaped as octal, never emitted raw.
+        // Only the two wrapping quotes remain; the inner one is \042.
+        assert_eq!(out.matches('"').count(), 2);
+        assert!(out.contains(r"\042"));
+    }
+
+    #[test]
+    fn lua_string_escapes_non_ascii_as_octal_bytes() {
+        // UTF-8 'é' is 0xC3 0xA9; each byte becomes a \ooo escape.
+        let out = lua_string("é");
+        assert_eq!(out, r#""\303\251""#);
+    }
+
+    #[test]
+    fn lua_string_handles_empty_input() {
+        assert_eq!(lua_string(""), r#""""#);
+    }
+}
+
+#[cfg(test)]
+mod monitor_tests {
+    use super::*;
+
+    fn monitor(active_id: i32, special_id: i32) -> Monitor {
+        Monitor {
+            name: "DP-1".into(),
+            active_workspace: WorkspaceRef {
+                id: active_id,
+                name: format!("active{active_id}"),
+            },
+            special_workspace: WorkspaceRef {
+                id: special_id,
+                name: format!("special{special_id}"),
+            },
+        }
+    }
+
+    #[test]
+    fn visible_returns_active_when_no_special() {
+        let m = monitor(2, 0);
+        assert_eq!(m.visible(), 2);
+    }
+
+    #[test]
+    fn visible_prefers_special_workspace() {
+        // Hyprland reports the special workspace id when one is open.
+        let m = monitor(2, 99);
+        assert_eq!(m.visible(), 99);
+    }
+
+    #[test]
+    fn visible_zero_special_is_not_special() {
+        // id 0 means "no special workspace open".
+        let m = monitor(5, 0);
+        assert_eq!(m.visible(), 5);
+    }
+
+    #[test]
+    fn monitor_deserializes_from_hyprland_json() {
+        let json = r#"{
+            "name": "HDMI-A-1",
+            "activeWorkspace": { "id": 1, "name": "web" },
+            "specialWorkspace": { "id": 0, "name": "" }
+        }"#;
+        let m: Monitor = serde_json::from_str(json).unwrap();
+        assert_eq!(m.name, "HDMI-A-1");
+        assert_eq!(m.visible(), 1);
+    }
+
+    #[test]
+    fn hypr_workspace_deserializes() {
+        let json = r#"{ "id": 3, "name": "game", "monitor": "DP-1", "windows": 2 }"#;
+        let w: HyprWorkspace = serde_json::from_str(json).unwrap();
+        assert_eq!(w.id, 3);
+        assert_eq!(w.name, "game");
+        assert_eq!(w.windows, 2);
+    }
 }

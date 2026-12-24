@@ -272,9 +272,7 @@ async fn handle_socket(mut socket: WebSocket, state: SignalingState) {
                         }
                     }
                     ClientMessage::Resize { width, height } => {
-                        if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0
-                            || width > 4096 || height > 4096
-                        {
+                        if !is_valid_resize(width, height) {
                             tracing::warn!("Rejected invalid resize {}x{}", width, height);
                         } else {
                             let _ = state.resize_tx.try_send((width, height));
@@ -488,4 +486,183 @@ async fn send_error(socket: &mut WebSocket, message: &str) {
     let _ = socket
         .send(Message::Text(serde_json::to_string(&msg).unwrap().into()))
         .await;
+}
+
+/// Maximum supported resolution edge, in pixels.
+const MAX_RESOLUTION_EDGE: u32 = 4096;
+
+/// Whether a requested resize is acceptable.
+///
+/// Both dimensions must be non-zero, even (H.264 requires even dimensions for
+/// the chroma subsampling used), and no larger than [`MAX_RESOLUTION_EDGE`].
+pub(crate) fn is_valid_resize(width: u32, height: u32) -> bool {
+    width != 0
+        && height != 0
+        && width.is_multiple_of(2)
+        && height.is_multiple_of(2)
+        && width <= MAX_RESOLUTION_EDGE
+        && height <= MAX_RESOLUTION_EDGE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_common_resolutions() {
+        assert!(is_valid_resize(1920, 1080));
+        assert!(is_valid_resize(3840, 2160));
+        assert!(is_valid_resize(1280, 720));
+        assert!(is_valid_resize(2, 2));
+    }
+
+    #[test]
+    fn rejects_zero_dimensions() {
+        assert!(!is_valid_resize(0, 1080));
+        assert!(!is_valid_resize(1920, 0));
+        assert!(!is_valid_resize(0, 0));
+    }
+
+    #[test]
+    fn rejects_odd_dimensions() {
+        // H.264 chroma subsampling needs even dimensions.
+        assert!(!is_valid_resize(1921, 1080));
+        assert!(!is_valid_resize(1920, 1081));
+        assert!(!is_valid_resize(3, 5));
+    }
+
+    #[test]
+    fn rejects_oversized_dimensions() {
+        assert!(!is_valid_resize(4097, 1080));
+        assert!(!is_valid_resize(1920, 8192));
+        assert!(is_valid_resize(4096, 4096)); // boundary is accepted
+    }
+
+    #[test]
+    fn client_message_deserializes_offer() {
+        let json = r#"{"type":"offer","sdp":"v=0\r\n..."}"#;
+        let msg: ClientMessage = serde_json::from_str(json).unwrap();
+        match msg {
+            ClientMessage::Offer { sdp } => assert!(sdp.starts_with("v=0")),
+            other => panic!("expected Offer, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn client_message_resize_parses() {
+        let json = r#"{"type":"resize","width":1920,"height":1080}"#;
+        let msg: ClientMessage = serde_json::from_str(json).unwrap();
+        match msg {
+            ClientMessage::Resize { width, height } => {
+                assert_eq!(width, 1920);
+                assert_eq!(height, 1080);
+            }
+            other => panic!("expected Resize, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn client_message_metrics_subscription_defaults() {
+        // `enabled` has no serde default in the enum; provide it explicitly.
+        let json = r#"{"type":"metrics_subscription","enabled":true}"#;
+        let msg: ClientMessage = serde_json::from_str(json).unwrap();
+        assert!(matches!(
+            msg,
+            ClientMessage::MetricsSubscription { enabled: true }
+        ));
+    }
+
+    #[test]
+    fn server_message_error_serializes() {
+        let msg = ServerMessage::Error {
+            message: "boom".into(),
+        };
+        let json = serde_json::to_string(&msg).unwrap();
+        assert!(json.contains(r#""type":"error""#));
+        assert!(json.contains("boom"));
+    }
+
+    #[test]
+    fn server_message_settings_applied_serializes() {
+        let msg = ServerMessage::SettingsApplied {
+            codec: "h264".into(),
+            fps: 60.0,
+        };
+        let json = serde_json::to_string(&msg).unwrap();
+        assert!(json.contains(r#""type":"settings_applied""#));
+        assert!(json.contains("60"));
+    }
+
+    #[test]
+    fn unknown_client_message_is_rejected() {
+        let json = r#"{"type":"not_a_message"}"#;
+        assert!(serde_json::from_str::<ClientMessage>(json).is_err());
+    }
+}
+
+/// Build a minimal [`SignalingState`] for handler tests.
+#[cfg(test)]
+fn test_signaling_state() -> SignalingState {
+    let (input_tx, _input_rx) = mpsc::channel(8);
+    let (resize_tx, _resize_rx) = mpsc::channel(8);
+    let (cap_tx, cap_rx) = tokio::sync::watch::channel(crate::types::ServerCapabilities::default());
+    let (codec_tx_inner, codec_rx) = tokio::sync::watch::channel("h264".to_string());
+    let (fps_tx_inner, fps_rx) = tokio::sync::watch::channel(30.0);
+    SignalingState {
+        sessions: lumen_webrtc::SessionManager::new(lumen_webrtc::SessionConfig::default()),
+        input_tx,
+        keyframe_flag: Arc::new(AtomicBool::new(false)),
+        last_cursor_json: Arc::new(tokio::sync::Mutex::new(None)),
+        last_clipboard_json: Arc::new(tokio::sync::Mutex::new(None)),
+        resize_tx,
+        ice_servers: vec![crate::types::IceServerConfig {
+            urls: "stun:stun.example.com:3478".into(),
+            username: None,
+            credential: None,
+        }],
+        ice_relay_only: false,
+        desktop_viewer: None,
+        spaces: None,
+        https: false,
+        hostname: "testhost".into(),
+        encoder_metrics_rx: None,
+        system_metrics_rx: None,
+        capabilities_rx: cap_rx,
+        codec_tx: Arc::new(codec_tx_inner),
+        fps_tx: Arc::new(fps_tx_inner),
+    }
+}
+
+#[cfg(test)]
+mod handler_tests {
+    use super::*;
+    use axum::response::IntoResponse as _;
+
+    #[tokio::test]
+    async fn config_handler_reports_ice_and_capabilities() {
+        let state = test_signaling_state();
+        let resp = config_handler(axum::extract::State(state)).await;
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_response().into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["hostname"], "testhost");
+        assert_eq!(body["iceTransportPolicy"], "all");
+        assert!(body["iceServers"].is_array());
+        assert_eq!(body["capabilities"]["currentCodec"], "h264");
+        assert!((body["capabilities"]["fps"].as_f64().unwrap() - 30.0).abs() < f64::EPSILON);
+    }
+
+    #[tokio::test]
+    async fn manifest_handler_injects_hostname() {
+        let state = test_signaling_state();
+        let resp = manifest_handler(axum::extract::State(state)).await;
+        let body: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 4096).await.unwrap())
+                .unwrap();
+        assert_eq!(body["name"], "testhost - Lumen");
+        assert_eq!(body["short_name"], "testhost");
+    }
 }

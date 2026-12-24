@@ -52,3 +52,33 @@ pub struct ServerMetrics {
     pub encoder: EncoderMetrics,
     pub system: SystemMetrics,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_metrics_serde_round_trips() {
+        let m = ServerMetrics {
+            encoder: EncoderMetrics::default(),
+            system: SystemMetrics {
+                cpu_usage_pct: Some(42.5),
+                mem_used_mb: Some(1024),
+                mem_total_mb: Some(16384),
+            },
+        };
+        let json = serde_json::to_string(&m).unwrap();
+        // ServerMetrics is serialize-only (pushed to the browser).
+        assert!(json.contains("encoder"));
+        assert!(json.contains("system"));
+        assert!(json.contains("42.5"));
+    }
+
+    #[test]
+    fn system_metrics_defaults_to_none() {
+        let s = SystemMetrics::default();
+        assert!(s.cpu_usage_pct.is_none());
+        assert!(s.mem_used_mb.is_none());
+        assert!(s.mem_total_mb.is_none());
+    }
+}

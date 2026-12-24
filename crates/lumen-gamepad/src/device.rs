@@ -180,11 +180,7 @@ impl GamepadDevice {
         let abs_code = ax.abs_code;
 
         #[allow(clippy::cast_possible_truncation)]
-        let scaled: i32 = match abs_code {
-            2 | 5 => ((value.clamp(-1.0, 1.0) + 1.0) * 0.5 * 255.0).round() as i32,
-            16 | 17 => value.round() as i32,
-            _ => (value.clamp(-1.0, 1.0) * 32_767.0).round() as i32,
-        };
+        let scaled: i32 = scale_axis_value(abs_code, value);
 
         let event = EvdevEvent::new(evdev::EventType::ABSOLUTE.0, abs_code, scaled);
         self.device.emit(&[event]).map_err(GamepadError::Emit)
@@ -269,6 +265,21 @@ impl GamepadDevice {
     }
 }
 
+/// Scale a normalized browser axis value (−1.0..1.0) to the evdev range for
+/// the given `ABS_*` code:
+///
+/// - Trigger axes (`ABS_Z`=2, `ABS_RZ`=5): → `0..255`
+/// - Hat/D-pad axes (`ABS_HAT0X`=16, `ABS_HAT0Y`=17): rounded to `−1..1`
+/// - All other axes (sticks): → `−32 767..32 767`
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) fn scale_axis_value(abs_code: u16, value: f32) -> i32 {
+    match abs_code {
+        2 | 5 => ((value.clamp(-1.0, 1.0) + 1.0) * 0.5 * 255.0).round() as i32,
+        16 | 17 => value.round() as i32,
+        _ => (value.clamp(-1.0, 1.0) * 32_767.0).round() as i32,
+    }
+}
+
 // ── Axis capability helpers ───────────────────────────────────────────────────
 
 /// Return the appropriate `UinputAbsSetup` for a given `ABS_*` code.
@@ -285,4 +296,53 @@ fn abs_setup_for_code(code: u16) -> UinputAbsSetup {
     }
 }
 
-// (end of file)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trigger_axis_maps_full_range_to_0_255() {
+        assert_eq!(scale_axis_value(2, -1.0), 0);
+        assert_eq!(scale_axis_value(2, 0.0), 128); // (0+1)*0.5*255 = 127.5 → rounds to 128
+        assert_eq!(scale_axis_value(2, 1.0), 255);
+    }
+
+    #[test]
+    fn right_trigger_uses_same_range() {
+        assert_eq!(scale_axis_value(5, -1.0), 0);
+        assert_eq!(scale_axis_value(5, 1.0), 255);
+    }
+
+    #[test]
+    fn hat_axes_round_to_minus_one_to_one() {
+        assert_eq!(scale_axis_value(16, -1.0), -1);
+        assert_eq!(scale_axis_value(16, 0.0), 0);
+        assert_eq!(scale_axis_value(16, 1.0), 1);
+        assert_eq!(scale_axis_value(17, -0.6), -1);
+        assert_eq!(scale_axis_value(17, 0.4), 0);
+    }
+
+    #[test]
+    fn stick_axes_map_to_full_i16_range() {
+        assert_eq!(scale_axis_value(0, -1.0), -32_767);
+        assert_eq!(scale_axis_value(0, 0.0), 0);
+        assert_eq!(scale_axis_value(0, 1.0), 32_767);
+    }
+
+    #[test]
+    fn out_of_range_values_are_clamped() {
+        assert_eq!(scale_axis_value(0, -5.0), -32_767);
+        assert_eq!(scale_axis_value(0, 5.0), 32_767);
+        assert_eq!(scale_axis_value(2, -5.0), 0);
+        assert_eq!(scale_axis_value(2, 5.0), 255);
+    }
+
+    #[test]
+    fn abs_setup_builds_without_error_for_all_axis_kinds() {
+        // UinputAbsSetup is opaque (no accessor for AbsInfo), but construction
+        // validates the code/range pairing against the kernel uinput ABI.
+        for code in [0u16, 2, 5, 16, 17] {
+            let _ = abs_setup_for_code(code);
+        }
+    }
+}

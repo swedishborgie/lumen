@@ -2,6 +2,9 @@
     <img src="web/images/lumen-text.svg" alt="Lumen">
 <p>
 
+[![Code Coverage](https://img.shields.io/codecov/c/github/swedishborgie/lumen)](https://app.codecov.io/github/swedishborgie/lumen)
+[![Build Status](https://img.shields.io/github/actions/workflow/status/swedishborgie/lumen/ci.yml)](https://github.com/swedishborgie/lumen/actions/workflows/ci.yml)
+
 **Lumen** is a Wayland compositor that streams your Linux desktop to a web browser over WebRTC — no client software required.
 
 > [!WARNING]

@@ -4,7 +4,11 @@
 # in the documentation with a single reproducible shell.
 pkgs.mkShell {
   nativeBuildInputs = with pkgs; [
-    # Rust toolchain
+    # Rust toolchain. rustup honours the pinned rust-toolchain.toml (1.98.0,
+    # matching CI), so `cargo`/`rustc` resolve to the same compiler the CI and
+    # Docker builds use. The nixpkgs cargo/rustc are kept as a fallback for
+    # environments without rustup.
+    rustup
     cargo
     rustc
     rustfmt

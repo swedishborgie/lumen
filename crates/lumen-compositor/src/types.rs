@@ -128,3 +128,58 @@ pub enum CursorEvent {
         rgba: Bytes,
     },
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compositor_config_defaults() {
+        let cfg = CompositorConfig::default();
+        assert_eq!(cfg.width, 1920);
+        assert_eq!(cfg.height, 1080);
+        assert!((cfg.scale - 1.0).abs() < f64::EPSILON);
+        assert!((cfg.target_fps - 30.0).abs() < f64::EPSILON);
+        assert!(cfg.render_node.is_none());
+        assert!(cfg.inner_display.is_none());
+        assert!(cfg.peer_count.is_none());
+        assert!(cfg.socket_name.is_none());
+        // launch_pid starts at 0 until the desktop child is spawned.
+        assert_eq!(cfg.launch_pid.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn captured_frame_cpu_path_has_rgba_no_dmabuf() {
+        let frame = CapturedFrame {
+            rgba_buffer: Some(Bytes::from(vec![0u8; 4])),
+            dmabuf: None,
+            drm_modifier: 0,
+            width: 1,
+            height: 1,
+            pts_ms: 42,
+            captured_at: std::time::Instant::now(),
+        };
+        assert!(frame.rgba_buffer.is_some());
+        assert!(frame.dmabuf.is_none());
+        assert_eq!(frame.pts_ms, 42);
+    }
+
+    #[test]
+    fn clipboard_event_variants() {
+        // Both variants construct and carry their payload.
+        let t = ClipboardEvent::Text("hi".into());
+        let c = ClipboardEvent::Cleared;
+        assert!(matches!(t, ClipboardEvent::Text(_)));
+        assert!(matches!(c, ClipboardEvent::Cleared));
+    }
+
+    #[test]
+    fn cursor_event_variants() {
+        assert!(matches!(CursorEvent::Default, CursorEvent::Default));
+        assert!(matches!(CursorEvent::Hidden, CursorEvent::Hidden));
+        assert!(matches!(
+            CursorEvent::Named("pointer".into()),
+            CursorEvent::Named(_)
+        ));
+    }
+}

@@ -64,3 +64,41 @@ impl Default for SessionId {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_id_new_is_unique() {
+        let a = SessionId::new();
+        let b = SessionId::new();
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn session_id_default_matches_new() {
+        // Default delegates to new(); both produce a UUID string.
+        let d = SessionId::default();
+        assert!(!d.0.is_empty());
+        // Should parse as a valid UUID v4.
+        assert!(uuid::Uuid::parse_str(&d.0).is_ok());
+    }
+
+    #[test]
+    fn session_id_is_hashable_for_map_keys() {
+        use std::collections::HashSet;
+        let mut set = HashSet::new();
+        set.insert(SessionId::new());
+        set.insert(SessionId::new());
+        assert_eq!(set.len(), 2);
+    }
+
+    #[test]
+    fn session_config_default_binds_ephemeral() {
+        let cfg = SessionConfig::default();
+        assert_eq!(cfg.bind_addr.port(), 0);
+        assert!(cfg.turn.is_none());
+        assert!(cfg.extra_candidate_ips.is_empty());
+    }
+}

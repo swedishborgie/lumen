@@ -220,6 +220,19 @@ mod tests {
     }
 
     #[test]
+    fn turn_credentials_are_unique_and_well_formed() {
+        let (u1, p1) = generate_turn_credentials();
+        let (u2, p2) = generate_turn_credentials();
+        assert_ne!(u1, u2);
+        assert_ne!(p1, p2);
+        // Username is 16 random bytes as hex = 32 chars.
+        assert_eq!(u1.len(), 32);
+        assert!(u1.chars().all(|c| c.is_ascii_hexdigit()));
+        // Password is base64 of 24 bytes = 32 chars (no padding for 24 bytes).
+        assert_eq!(p1.len(), 32);
+    }
+
+    #[test]
     fn forwarded_port_requires_ssh_and_is_nonzero() {
         assert!(Args::try_parse_from(["lumen", "--ssh-turn-port", "13478"]).is_err());
         assert!(Args::try_parse_from(["lumen", "--ssh", "--ssh-turn-port", "0"]).is_err());

@@ -219,23 +219,7 @@ impl GamepadManager {
             warn!("gamepad {index}: already connected, replacing device");
             self.devices.remove(&index);
         }
-        let device_name = {
-            // uinput enforces UINPUT_MAX_NAME_SIZE = 80: name.len() + 1 < 80,
-            // so the name must be at most 78 bytes.  Truncate on a UTF-8
-            // boundary so the evdev crate never panics on long controller names.
-            const MAX: usize = 78;
-            let full = format!("Lumen Gamepad {index} ({name})");
-            if full.len() <= MAX {
-                full
-            } else {
-                // Find the last valid char boundary at or before MAX.
-                let boundary = (0..=MAX)
-                    .rev()
-                    .find(|&i| full.is_char_boundary(i))
-                    .unwrap_or(0);
-                full[..boundary].to_string()
-            }
-        };
+        let device_name = truncate_device_name(index, name);
         let n_buttons = buttons.len();
         let n_axes = axes.len();
         let device = GamepadDevice::new(&device_name, buttons, axes)?;
@@ -294,5 +278,120 @@ impl GamepadManager {
 impl Default for GamepadManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Build the uinput device name for a gamepad slot and truncate it to fit.
+///
+/// uinput enforces `UINPUT_MAX_NAME_SIZE = 80` (`name.len() + 1 < 80`), so the
+/// name must be at most 78 bytes. Truncation happens on a UTF-8 char boundary
+/// so the evdev crate never panics on long controller names.
+pub(crate) fn truncate_device_name(index: u8, name: &str) -> String {
+    const MAX: usize = 78;
+    let full = format!("Lumen Gamepad {index} ({name})");
+    if full.len() <= MAX {
+        return full;
+    }
+    // Find the last valid char boundary at or before MAX.
+    let boundary = (0..=MAX)
+        .rev()
+        .find(|&i| full.is_char_boundary(i))
+        .unwrap_or(0);
+    full[..boundary].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_name_is_used_verbatim() {
+        assert_eq!(
+            truncate_device_name(2, "Xbox 360 Controller"),
+            "Lumen Gamepad 2 (Xbox 360 Controller)"
+        );
+    }
+
+    #[test]
+    fn long_ascii_name_is_truncated_to_78_bytes() {
+        let name = "a".repeat(200);
+        let out = truncate_device_name(0, &name);
+        assert_eq!(out.len(), 78);
+        assert!(out.starts_with("Lumen Gamepad 0 ("));
+    }
+
+    #[test]
+    fn truncation_never_splits_a_utf8_char() {
+        // Multi-byte chars straddling the 78-byte boundary.
+        let name = "é".repeat(100); // é is 2 bytes each
+        let out = truncate_device_name(1, &name);
+        assert!(out.len() <= 78);
+        assert!(std::str::from_utf8(out.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn exactly_78_byte_name_is_not_truncated() {
+        // "Lumen Gamepad 0 ()" is 18 bytes; pad name to reach exactly 78.
+        let name = "x".repeat(78 - 18);
+        let out = truncate_device_name(0, &name);
+        assert_eq!(out.len(), 78);
+        assert_eq!(out, format!("Lumen Gamepad 0 ({name})"));
+    }
+}
+
+#[cfg(test)]
+mod manager_tests {
+    use super::*;
+
+    #[test]
+    fn disconnect_unknown_index_is_no_error() {
+        let mut mgr = GamepadManager::new();
+        // Should not panic or error — just logs at debug level.
+        mgr.handle_event(GamepadEvent::Disconnected { index: 0 });
+        assert!(mgr.devices.is_empty());
+    }
+
+    #[test]
+    fn button_on_unknown_index_is_dropped() {
+        let mut mgr = GamepadManager::new();
+        // NotConnected error is logged and dropped, not propagated.
+        mgr.handle_event(GamepadEvent::Button {
+            index: 2,
+            button: 0,
+            value: 1.0,
+            pressed: true,
+        });
+        assert!(mgr.devices.is_empty());
+    }
+
+    #[test]
+    fn axis_on_unknown_index_is_dropped() {
+        let mut mgr = GamepadManager::new();
+        mgr.handle_event(GamepadEvent::Axis {
+            index: 1,
+            axis: 0,
+            value: 0.5,
+        });
+        assert!(mgr.devices.is_empty());
+    }
+
+    #[test]
+    fn connect_with_no_mapping_is_skipped() {
+        let mut mgr = GamepadManager::new();
+        // buttons/axes are None -> non-standard controller, no device created.
+        mgr.handle_event(GamepadEvent::Connected {
+            index: 0,
+            name: "Unknown Controller".into(),
+            mapping: "".into(),
+            buttons: None,
+            axes: None,
+        });
+        assert!(mgr.devices.is_empty());
+    }
+
+    #[test]
+    fn poll_haptic_commands_empty_when_no_devices() {
+        let mut mgr = GamepadManager::new();
+        assert!(mgr.poll_haptic_commands().is_empty());
     }
 }

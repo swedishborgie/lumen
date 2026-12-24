@@ -88,6 +88,41 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets
 
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Coverage (regression gate)
+        # Measures region coverage and fails if it drops below the recorded
+        # baseline. Raise the threshold as tests are added; the long-term goal
+        # is 85%. Hardware-bound paths (VA-API, PipeWire, Wayland handlers)
+        # cap the realistic ceiling well below 100%.
+        #
+        # The e2e harness crates (lumen-e2e, lumen-e2e-fixture) are excluded
+        # from the report — they are test infrastructure, not shipped code.
+        # See .cargo/config.toml for the `cov` alias.
+        run: cargo cov --fail-under-regions 34
+
+      - name: Export coverage for Codecov
+        # Produce the Codecov custom-coverage JSON (same ingestion format as
+        # daytripper's go coverprofile upload). Excludes the e2e harness crates.
+        run: |
+          cargo llvm-cov report \
+            --workspace \
+            --ignore-filename-regex 'lumen-e2e|lumen-e2e-fixture' \
+            --codecov \
+            --output-path codecov.json
+
+      - name: Upload coverage reports to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          slug: swedishborgie/lumen
+          files: codecov.json
+          flags: unit
+          fail_ci_if_error: false
+
       - name: Unit tests
         run: cargo test --workspace
 
@@ -231,6 +266,262 @@ jobs:
         with:
           name: lumen-e2e-container-logs
           path: /tmp/lumen-e2e-container.log
+          if-no-files-found: ignore
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Coverage including the e2e happy paths.
+  #
+  # The unit job measures coverage from `cargo test` alone; the compositor,
+  # encoder, audio, and task-wiring code only runs when a real Wayland client
+  # connects and streams. This job closes that gap:
+  #
+  #   1. Run the unit tests under cargo-llvm-cov --no-report (instrumented test
+  #      harnesses + profraws), then separately `cargo build` the lumen and
+  #      fixture binaries with -C instrument-coverage so they can be run as
+  #      real processes.
+  #   2. Start PipeWire, the fixture app, and the instrumented lumen binary
+  #      directly on the runner (no docker). LLVM_PROFILE_FILE makes lumen
+  #      write a .profraw when it exits.
+  #   3. Run the e2e suite against it in LUMEN_E2E_MODE=direct — side commands
+  #      (pw-play, fixture event log) run on this machine instead of via docker.
+  #   4. Stop lumen gracefully so its profraw flushes, then merge every profraw
+  #      with llvm-profdata and report with llvm-cov directly (cargo-llvm-cov's
+  #      `report` only passes test-harness objects, which would drop the daemon's
+  #      profile; we include the real instrumented binaries as objects too).
+  #
+  # The runner has no GPU; lumen falls back to the CPU/Pixman render path,
+  # which is exactly what we want covered here. Two e2e tests are expected to
+  # fail on a headless runner (audio needs a configured PipeWire graph; the
+  # RTT test is timing-sensitive) — they are allowed to fail via continue-on-error.
+  # ─────────────────────────────────────────────────────────────────────────────
+  coverage-e2e:
+    name: Coverage (unit + e2e)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.0
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      # Same system deps as the unit job, plus a PipeWire stack so the audio
+      # path and the pw-play side command work on the runner itself. On Ubuntu
+      # the PipeWire CLI tools (pw-play/pw-cli) ship inside pipewire-bin and
+      # the session manager in wireplumber; there is no separate pw-tools package.
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config cmake nasm clang libclang-dev llvm \
+            libwayland-dev libxkbcommon-dev libpixman-1-dev \
+            libegl-dev libgles2-mesa-dev libgbm-dev libdrm-dev \
+            libinput-dev libevdev-dev libudev-dev \
+            libpipewire-0.3-dev libspa-0.2-dev \
+            libopus-dev libx264-dev libva-dev \
+            libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
+            libavdevice-dev libswscale-dev libswresample-dev \
+            libpam0g-dev libssl-dev \
+            ffmpeg pipewire pipewire-bin pipewire-pulse wireplumber dbus-x11
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      # Step 1a: instrumented unit-test run (test harnesses + profraws).
+      - name: Unit tests under coverage instrumentation
+        run: cargo llvm-cov --workspace --no-report
+
+      # Step 1b: build the real lumen + fixture binaries with coverage
+      # instrumentation so they can run as processes (cargo llvm-cov --no-report
+      # only builds test harnesses, not runnable binaries).
+      - name: Build instrumented binaries
+        env:
+          RUSTFLAGS: -C instrument-coverage
+        run: cargo build -p lumen --bin lumen -p lumen-e2e-fixture --bin lumen-e2e-fixture
+
+      # Step 2: bring up PipeWire and the instrumented lumen + fixture.
+      - name: Start instrumented lumen + fixture
+        env:
+          XDG_RUNTIME_DIR: /run/user/1000
+        run: |
+          # The runner's user-owned runtime dir may not exist yet; create it
+          # with sudo since PipeWire/lumen need it for sockets.
+          sudo mkdir -p "$XDG_RUNTIME_DIR"
+          sudo chown "$(id -u):$(id -g)" "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          # PipeWire graph (headless; audio tests may still fail, that's OK).
+          pipewire & sleep 2
+          pipewire-pulse & sleep 1
+          wireplumber & sleep 2
+          pw-cli ls Node >/dev/null 2>&1 || true
+
+          # Resolve the instrumented binaries (cargo puts them in target/debug).
+          LUMEN_BIN=target/debug/lumen
+          FIXTURE_BIN=target/debug/lumen-e2e-fixture
+          echo "lumen: $LUMEN_BIN"; echo "fixture: $FIXTURE_BIN"
+
+          # LLVM_PROFILE_FILE makes the daemon write a .profraw on exit.
+          export LLVM_PROFILE_FILE="$PWD/target/e2e-cov-%p.profraw"
+
+          # Fixture: continuous animation client (timer mode).
+          setsid "$FIXTURE_BIN" --events /tmp/lumen-e2e-fixture-events.jsonl --timer \
+            </dev/null >/tmp/fixture.log 2>&1 &
+          sleep 1
+
+          # Instrumented lumen, auth none, fixture as the only client.
+          # LUMEN_NO_LAUNCH_FILTER lets the fixture connect even though it is
+          # not a descendant of the launched process tree.
+          setsid env LUMEN_NO_LAUNCH_FILTER=true "$LUMEN_BIN" \
+            --auth none \
+            --launch "$FIXTURE_BIN --events /tmp/lumen-e2e-fixture-events.jsonl --timer" \
+            </dev/null >/tmp/lumen-cov.log 2>&1 &
+
+          # Wait for the signaling endpoint.
+          reachable=0
+          for i in $(seq 1 60); do
+            if curl -sf -o /dev/null --max-time 2 http://127.0.0.1:8080/; then
+              echo "lumen reachable after ${i}s"
+              reachable=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$reachable" -ne 1 ]; then
+            echo "instrumented lumen never became reachable on :8080" >&2
+            tail -30 /tmp/lumen-cov.log
+            exit 1
+          fi
+
+      # Step 3: run the e2e suite in direct mode against the instrumented server.
+      # Audio + RTT tests are timing/hardware sensitive on a headless runner;
+      # allow them to fail without failing the job.
+      - name: Run e2e tests (direct mode)
+        continue-on-error: true
+        env:
+          LUMEN_E2E_URL: ws://127.0.0.1:8080/ws/signal
+          LUMEN_E2E_MODE: direct
+          XDG_RUNTIME_DIR: /run/user/1000
+        run: cargo test -p lumen-e2e --test e2e -- --ignored --nocapture --test-threads=1
+
+      # Step 4: stop lumen gracefully so its profraw flushes.
+      - name: Stop lumen and flush profiles
+        env:
+          XDG_RUNTIME_DIR: /run/user/1000
+        run: |
+          # SIGINT triggers the graceful shutdown path (flushes profraw).
+          pkill -INT -f 'target/debug/lumen --auth' || true
+          sleep 5
+          pkill -f 'target/debug/lumen-e2e-fixture' || true
+          ls -la target/e2e-cov-*.profraw 2>/dev/null || echo "no e2e profraws found"
+
+      # Step 5: merge unit + e2e profiles and report with llvm-cov directly.
+      # cargo-llvm-cov's `report` only passes test-harness objects, so the
+      # daemon's profile (which attributes to the real target/debug/lumen
+      # binary) would never be counted. We invoke llvm-cov ourselves with
+      # BOTH the real instrumented binaries and the test harnesses as objects.
+      - name: Resolve LLVM tools
+        id: llvm-tools
+        run: |
+          # cargo-llvm-cov bundles llvm-cov/llvm-profdata; prefer those if
+          # present, else fall back to the apt-installed versioned tools.
+          CLIV=$(command -v llvm-cov || ls /usr/lib/llvm-*/bin/llvm-cov 2>/dev/null | sort -V | tail -1)
+          PLIV=$(command -v llvm-profdata || ls /usr/lib/llvm-*/bin/llvm-profdata 2>/dev/null | sort -V | tail -1)
+          echo "llvm_cov=$CLIV" >> "$GITHUB_OUTPUT"
+          echo "llvm_profdata=$PLIV" >> "$GITHUB_OUTPUT"
+          echo "using llvm-cov=$CLIV llvm-profdata=$PLIV"
+
+      - name: Combined coverage report + gate
+        env:
+          LLVM_COV: ${{ steps.llvm-tools.outputs.llvm_cov }}
+          LLVM_PROFDATA: ${{ steps.llvm-tools.outputs.llvm_profdata }}
+        run: |
+          set -euo pipefail
+          # Merge every profraw: unit-test harnesses + the instrumented daemon.
+          "$LLVM_PROFDATA" merge -sparse \
+            target/llvm-cov-target/*.profraw \
+            target/e2e-cov-*.profraw \
+            -o target/combined.profdata
+
+          # Object set: the real instrumented binaries (daemon coverage) plus
+          # every test harness (unit coverage). Ignore rustc, dependency
+          # sources, build-script output, and the e2e harness crates.
+          OBJECTS=(target/debug/lumen target/debug/lumen-e2e-fixture)
+          for f in target/llvm-cov-target/debug/deps/*-[0-9a-f]*; do
+            case "$f" in *.d) ;; *) OBJECTS+=("$f") ;; esac
+          done
+
+          IGNORE='(^|/)(rustc|\.cargo|\.rustup|registry|checkouts|toolchains)(/|$)|lumen-e2e|/build/[^/]+/out/'
+
+          "$LLVM_COV" report "${OBJECTS[@]}" \
+            -instr-profile=target/combined.profdata \
+            --ignore-filename-regex "$IGNORE" \
+            --summary-only | tee combined-summary.txt
+
+          # Regression gate on the combined region coverage. Measured at
+          # ~39% with the corrected merge (real binaries as objects); gate
+          # leaves a small margin for run-to-run variance.
+          REGIONS=$(awk '/^TOTAL/ {print $4}' combined-summary.txt | tr -d '%')
+          echo "combined region coverage: ${REGIONS}%"
+          if awk "BEGIN {exit !($REGIONS < 37)}"; then
+            echo "::error::combined region coverage ${REGIONS}% is below the 37% gate"
+            exit 1
+          fi
+
+      - name: Export combined coverage for Codecov
+        env:
+          LLVM_COV: ${{ steps.llvm-tools.outputs.llvm_cov }}
+          LLVM_PROFDATA: ${{ steps.llvm-tools.outputs.llvm_profdata }}
+        run: |
+          set -euo pipefail
+          OBJECTS=(target/debug/lumen target/debug/lumen-e2e-fixture)
+          for f in target/llvm-cov-target/debug/deps/*-[0-9a-f]*; do
+            case "$f" in *.d) ;; *) OBJECTS+=("$f") ;; esac
+          done
+          # lcov export ignores --ignore-filename-regex, so dump everything
+          # and keep only workspace source records. Match on the crate dirs
+          # (crates/lumen-*/src, src/) rather than an absolute checkout path,
+          # which differs between local (Projects/lumen) and CI runners.
+          "$LLVM_COV" export "${OBJECTS[@]}" \
+            -instr-profile=target/combined.profdata \
+            --format=lcov > raw-combined.info
+          awk '
+            /^SF:/ {
+              # Keep workspace crate sources and the workspace-root src/.
+              # The repo checkout dir is named "lumen" on both local and CI,
+              # so match /lumen/src/ for root files and /crates/lumen-*/src/
+              # for crate files; dependency paths (.cargo, registry) never
+              # contain these patterns.
+              keep = ($0 ~ /\/lumen\/src\/[a-z]|\/crates\/lumen-[a-z0-9_-]+\/src\//)
+              # exclude the e2e harness crates from the uploaded report
+              if ($0 ~ /lumen-e2e/) keep = 0
+            }
+            keep { print }
+          ' raw-combined.info > codecov-combined.info
+          echo "codecov records: $(grep -c '^SF:' codecov-combined.info)"
+
+      - name: Upload combined coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          slug: swedishborgie/lumen
+          files: codecov-combined.info
+          flags: e2e
+          fail_ci_if_error: false
+
+      - name: Upload combined coverage artifact
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: coverage-combined
+          path: |
+            combined-summary.txt
+            codecov-combined.info
           if-no-files-found: ignore
 
   # ─────────────────────────────────────────────────────────────────────────────

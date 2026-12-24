@@ -125,3 +125,45 @@ pub struct WebServerConfig {
     /// Sender for FPS change requests (from browser → encoder task + compositor).
     pub fps_tx: Arc<tokio::sync::watch::Sender<f64>>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_capabilities_default_is_h264_30fps() {
+        let caps = ServerCapabilities::default();
+        assert_eq!(caps.supported_codecs, vec!["h264".to_string()]);
+        assert_eq!(caps.current_codec, "h264");
+        assert!((caps.fps - 30.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn server_capabilities_serde_round_trips() {
+        let caps = ServerCapabilities {
+            supported_codecs: vec!["h264".into(), "vp9".into()],
+            current_codec: "vp9".into(),
+            fps: 60.0,
+        };
+        let json = serde_json::to_string(&caps).unwrap();
+        let back: ServerCapabilities = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.supported_codecs, caps.supported_codecs);
+        assert_eq!(back.current_codec, "vp9");
+        assert!((back.fps - 60.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn ice_server_config_serializes_without_credentials() {
+        // IceServerConfig is serialize-only (sent to the browser); optional
+        // fields are skipped when None.
+        let cfg = IceServerConfig {
+            urls: "stun:stun.example.com:3478".into(),
+            username: None,
+            credential: None,
+        };
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(json.contains("stun:stun.example.com:3478"));
+        assert!(!json.contains("username"));
+        assert!(!json.contains("credential"));
+    }
+}

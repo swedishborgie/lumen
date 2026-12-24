@@ -227,3 +227,32 @@ pub fn create_encoder(config: &EncoderConfig) -> Result<Box<dyn VideoEncoder>> {
     )?;
     Ok(Box::new(enc))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_is_1080p30_h264() {
+        let cfg = EncoderConfig::default();
+        assert_eq!(cfg.width, 1920);
+        assert_eq!(cfg.height, 1080);
+        assert!((cfg.fps - 30.0).abs() < f64::EPSILON);
+        assert_eq!(cfg.codec, VideoCodec::H264);
+        // Peak defaults to 2× the target bitrate.
+        assert_eq!(cfg.max_bitrate_kbps, cfg.bitrate_kbps * 2);
+    }
+
+    #[test]
+    fn create_encoder_falls_back_to_software() -> Result<()> {
+        // An empty render_node path forces the software (x264) path.
+        let cfg = EncoderConfig {
+            render_node: Some(PathBuf::from("")),
+            ..EncoderConfig::default()
+        };
+        let mut enc = create_encoder(&cfg)?;
+        // The software encoder is a SoftwareEncoder; just verify it's usable.
+        enc.request_keyframe();
+        Ok(())
+    }
+}

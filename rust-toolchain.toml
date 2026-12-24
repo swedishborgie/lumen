@@ -1,0 +1,6 @@
+[toolchain]
+# Keep in sync with .github/workflows/ci.yml (dtolnay/rust-toolchain@1.98.0)
+# and docker/Dockerfile. The refreshed lockfile requires rustc >= 1.95; 1.98
+# is the version CI gates fmt/clippy/test against, so the dev shell matches it.
+channel = "1.98.0"
+components = ["rustfmt", "clippy"]

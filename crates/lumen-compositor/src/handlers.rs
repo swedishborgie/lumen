@@ -4,7 +4,10 @@ use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::renderer::{ExportMem, ImportDma};
 use smithay::input::pointer::PointerHandle;
 use smithay::{
-    backend::renderer::utils::on_commit_buffer_handler,
+    backend::{
+        input::{InputEvent as BackendInputEvent, KeyState, KeyboardKeyEvent as _},
+        renderer::utils::on_commit_buffer_handler,
+    },
     desktop::Window,
     input::{
         pointer::{CursorIcon, CursorImageStatus},
@@ -42,6 +45,9 @@ use smithay::{
             },
         },
         shm::{ShmHandler, ShmState},
+        virtual_keyboard::{
+            VirtualKeyboardBackend, VirtualKeyboardHandler, VirtualKeyboardSpecialEvent,
+        },
         xdg_activation::{
             XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
         },
@@ -451,6 +457,74 @@ impl XdgDecorationHandler for AppState {
     ) {
     }
     fn unset_mode(&mut self, _t: ToplevelSurface) {}
+    fn decoration_destroyed(&mut self, _toplevel: ToplevelSurface) {
+        // Lumen forces server-side decoration in `new_decoration`; when the
+        // client destroys its decoration object Smithay resets the mode to
+        // None (CSD).  Nothing else to do — the client now draws its own
+        // decorations.
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Virtual keyboard (zwp_virtual_keyboard_v1)
+// ---------------------------------------------------------------------------
+
+impl VirtualKeyboardHandler for AppState {
+    /// Handle an event from a client-created virtual keyboard.
+    ///
+    /// Since the smithay virtual-keyboard rework, key events are *not* sent to
+    /// focused clients automatically: the compositor processes them like any
+    /// other input backend and forwards them through the seat keyboard.  We
+    /// reuse [`crate::input::inject_input`] so virtual keyboards behave exactly
+    /// like browser-injected keys (including focus handling).
+    fn process_virtual_keyboard_event(&mut self, event: BackendInputEvent<VirtualKeyboardBackend>) {
+        match event {
+            BackendInputEvent::DeviceAdded { device } => {
+                tracing::info!("Virtual keyboard connected");
+                // Activate the client's keymap if it sent one.  Keycodes are
+                // interpreted against the *client's* keymap, which is usually
+                // not the seat default.
+                if let Some(keymap) = device.keymap() {
+                    if let Some(keyboard) = self.seat.get_keyboard() {
+                        if let Err(e) = keyboard.set_keymap_from_keymap_file(self, keymap) {
+                            tracing::warn!("Failed to activate virtual keyboard keymap: {e}");
+                        }
+                    }
+                }
+            }
+            BackendInputEvent::Keyboard { event } => {
+                let state = match event.state() {
+                    KeyState::Pressed => 1,
+                    _ => 0,
+                };
+                // Smithay already offsets protocol keycodes by +8 (evdev
+                // scancode space), so subtract it back to feed inject_key.
+                let scancode = event.key_code().raw().saturating_sub(8);
+                crate::input::inject_input(
+                    self,
+                    crate::input::InputEvent::KeyboardKey { scancode, state },
+                );
+            }
+            BackendInputEvent::DeviceRemoved { device } => {
+                tracing::info!("Virtual keyboard disconnected");
+                if let Some(keyboard) = self.seat.get_keyboard() {
+                    // Release keys the departing client was holding so focused
+                    // clients don't see stuck keys.
+                    keyboard.release_source(self, device.source());
+                }
+            }
+            BackendInputEvent::Special(VirtualKeyboardSpecialEvent::KeymapChanged { .. }) => {
+                tracing::info!("Virtual keyboard keymap changed");
+            }
+            BackendInputEvent::Special(VirtualKeyboardSpecialEvent::Modifiers { .. }) => {
+                // Modifier state set directly by the client.  Our injected keys
+                // carry their own press/release events, so Smithay's internal
+                // modifier tracking stays consistent; ignoring raw masks avoids
+                // double-applying them.
+            }
+            _ => {}
+        }
+    }
 }
 
 impl XdgActivationHandler for AppState {

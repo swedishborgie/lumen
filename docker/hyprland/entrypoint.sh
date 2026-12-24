@@ -1,25 +1,34 @@
 #!/bin/sh
 # Entrypoint for the lumen-hyprland test image.
 #
-# Starts a GPU-backed Hyprland session in the foreground and keeps it alive so
-# `lumen --hyprland-output <OUTPUT>` can attach as a Wayland client. The
-# Hyprland IPC socket lives under $XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/,
-# which the lumen spaces picker discovers from the process environment — when
-# running lumen *inside* this container, source /tmp/hyprland.env (written by
-# this script) first.
+# Starts a Hyprland session in the foreground and keeps it alive so
+# `lumen --output <OUTPUT>` can attach as a Wayland client. The Hyprland IPC
+# socket lives under $XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/, which
+# the lumen spaces picker discovers from the process environment — when running
+# lumen *inside* this container, source /tmp/hyprland.env (written by this
+# script) first.
 #
-# Requires: --device /dev/dri (aquamarine's DRM allocator needs a real GPU or
-# render node). Runs as root because libseat/logind session management in a
-# bare container is not available to unprivileged users; this mirrors how the
-# project's e2e containers run.
+# Two GPU modes (see README):
+#   - Nested (default-friendly): set XDG_RUNTIME_DIR + WAYLAND_DISPLAY to a host
+#     session and mount /dev/dri; aquamarine's Wayland backend nests in.
+#   - Dedicated GPU: --device /dev/dri; the DRM backend needs an idle GPU.
+#
+# Runs as root because libseat/logind session management in a bare container is
+# not available to unprivileged users; this mirrors how the project's e2e
+# containers run.
 set -eu
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/lumen-hypr-runtime}"
 mkdir -p "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null || true
 
-# seatd grants the DRM backend access to the GPU via libseat. Without it,
-# aquamarine fails with "No backend was able to open a seat".
+# Disable XWayland: a nested session otherwise deadlocks against the host's
+# XWayland server. Hyprland 0.57 reads Lua config, not .conf.
+mkdir -p /root/.config/hypr
+printf 'hl.config({ xwayland = { enabled = false } })\n' > /root/.config/hypr/hyprland.lua
+
+# seatd grants the DRM backend access to the GPU via libseat. Only relevant for
+# the dedicated-GPU mode; harmless when nesting.
 if command -v seatd >/dev/null 2>&1 && [ ! -S /run/seatd.sock ]; then
     seatd > /tmp/seatd.log 2>&1 &
     sleep 0.5
@@ -27,11 +36,12 @@ fi
 
 echo "[entrypoint] starting Hyprland" >&2
 
-# Start Hyprland in the background so we can record its instance signature,
-# then wait on it in the foreground (container lifetime == session lifetime).
-# Note the `--`: start-hyprland only forwards args after it to Hyprland, and
-# --i-am-really-stupid skips the root check (a container is not a login seat).
-start-hyprland -- --i-am-really-stupid > /tmp/hyprland.log 2>&1 &
+# Run the hyprland binary directly. `start-hyprland` installs a watchdog that
+# kills the session after a few seconds, which is not what we want for a test
+# target. --i-am-really-stupid skips the root check (a container is not a login
+# seat). Start it in the background so we can record its instance signature, then
+# wait on it in the foreground (container lifetime == session lifetime).
+hyprland --i-am-really-stupid > /tmp/hyprland.log 2>&1 &
 HYPR_PID=$!
 
 # Wait for the instance signature to appear, then record it so lumen (or a test

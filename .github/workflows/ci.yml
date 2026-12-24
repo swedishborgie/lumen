@@ -110,35 +110,11 @@ jobs:
         run: node --test 'tests/*.test.mjs'
 
   # ─────────────────────────────────────────────────────────────────────────────
-  # Build the release Docker image (labwc variant) as a smoke test. The GHA
-  # cache scope is shared with release.yml, so PR builds reuse the dependency
-  # layer warmed by the last release push and only recompile app code.
-  # ─────────────────────────────────────────────────────────────────────────────
-  docker-build:
-    name: Docker Image Build
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Build image (labwc)
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/Dockerfile
-          push: false
-          tags: lumen:e2e
-          build-args: |
-            DESKTOP=labwc
-          cache-from: type=gha,scope=lumen-docker
-          cache-to: type=gha,scope=lumen-docker,mode=max
-
-  # ─────────────────────────────────────────────────────────────────────────────
-  # End-to-end tests: build the image, start it with the e2e fixture in timer
-  # mode, and run the #[ignore]d lumen-e2e suite against it.
+  # Build the release Docker image (labwc variant) as a smoke test AND run the
+  # end-to-end suite against it. Both live in one job on purpose: they share
+  # the same image build, and building it twice (once per job) would double
+  # wall-clock time — GHA cache hits still require exporting/importing every
+  # layer, and a cold scope means two full compiles.
   #
   # The container runtime here is Docker (GitHub runners have no Podman); the
   # test harness selects its runtime via LUMEN_CONTAINER_CMD.
@@ -148,8 +124,8 @@ jobs:
   # entrypoint already starts PipeWire inside the container, so the audio test's
   # pw-play exec lands in lumen's own PipeWire graph — no sidecar needed.
   # ─────────────────────────────────────────────────────────────────────────────
-  e2e:
-    name: E2E Tests
+  docker-e2e:
+    name: Docker Image + E2E Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -188,10 +164,15 @@ jobs:
           context: .
           file: docker/Dockerfile
           push: false
+          # load: true imports the built image into the local daemon; without
+          # it the build succeeds but stays in the buildx cache and the
+          # subsequent `docker run lumen:e2e` fails with "pull access denied".
+          load: true
           tags: lumen:e2e
           build-args: |
             DESKTOP=labwc
-          # Same cache scope as the docker-build job; only app code recompiles.
+          # Shares the cache scope with release.yml; only app code recompiles
+          # after the first warm run.
           cache-from: type=gha,scope=lumen-docker
           cache-to: type=gha,scope=lumen-docker,mode=max
 
@@ -223,6 +204,11 @@ jobs:
             docker logs lumen-e2e
             exit 1
           fi
+
+      # The image build above doubles as the release-image smoke test; this
+      # step just makes that explicit in the check run.
+      - name: Docker image build smoke test passed
+        run: echo "docker/Dockerfile (labwc) built successfully"
 
       - name: Run e2e tests
         env:

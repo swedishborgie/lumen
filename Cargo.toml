@@ -94,14 +94,6 @@ wayland-protocols-misc = { version = "0.3", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 xkbcommon        = "0.9"
 
-[build-dependencies]
-# Force bindgen 0.69's `runtime` feature on. pam-sys uses bindgen 0.69 without
-# `runtime`, but ffmpeg-sys-next enables clang-sys/runtime via bindgen 0.72,
-# so Cargo compiles clang-sys in runtime mode globally. Without this, pam-sys's
-# build script panics because clang-sys expects an explicit load() call that
-# bindgen 0.69 only makes when its own `runtime` feature is enabled.
-bindgen = { version = "0.69", features = ["runtime"], default-features = false }
-
 [lints]
 workspace = true
 

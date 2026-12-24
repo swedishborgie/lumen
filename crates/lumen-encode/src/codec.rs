@@ -39,3 +39,51 @@ impl std::str::FromStr for VideoCodec {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_renames_to_lowercase() {
+        assert_eq!(VideoCodec::H264.to_string(), "h264");
+        assert_eq!(VideoCodec::H265.to_string(), "h265");
+        assert_eq!(VideoCodec::Vp9.to_string(), "vp9");
+        assert_eq!(VideoCodec::Av1.to_string(), "av1");
+    }
+
+    #[test]
+    fn from_str_accepts_all_names() {
+        assert_eq!("h264".parse::<VideoCodec>().unwrap(), VideoCodec::H264);
+        assert_eq!("h265".parse::<VideoCodec>().unwrap(), VideoCodec::H265);
+        // hevc is an alias for h265.
+        assert_eq!("hevc".parse::<VideoCodec>().unwrap(), VideoCodec::H265);
+        assert_eq!("vp9".parse::<VideoCodec>().unwrap(), VideoCodec::Vp9);
+        assert_eq!("av1".parse::<VideoCodec>().unwrap(), VideoCodec::Av1);
+    }
+
+    #[test]
+    fn from_str_is_case_insensitive() {
+        assert_eq!("H264".parse::<VideoCodec>().unwrap(), VideoCodec::H264);
+        assert_eq!("VP9".parse::<VideoCodec>().unwrap(), VideoCodec::Vp9);
+    }
+
+    #[test]
+    fn from_str_rejects_unknown() {
+        let err = "av2".parse::<VideoCodec>().unwrap_err();
+        assert!(err.contains("unknown codec"));
+    }
+
+    #[test]
+    fn default_is_h264() {
+        assert_eq!(VideoCodec::default(), VideoCodec::H264);
+    }
+
+    #[test]
+    fn serde_round_trips_lowercase() {
+        let json = serde_json::to_string(&VideoCodec::Av1).unwrap();
+        assert_eq!(json, "\"av1\"");
+        let back: VideoCodec = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, VideoCodec::Av1);
+    }
+}

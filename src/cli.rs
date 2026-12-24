@@ -396,6 +396,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn log_output_parses_known_values() {
+        assert!(matches!("stderr".parse::<LogOutput>().unwrap(), LogOutput::Stderr));
+        assert!(matches!("journald".parse::<LogOutput>().unwrap(), LogOutput::Journald));
+        match "file:/var/log/lumen.log".parse::<LogOutput>().unwrap() {
+            LogOutput::File(p) => assert_eq!(p, PathBuf::from("/var/log/lumen.log")),
+            other => panic!("expected File, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn log_output_rejects_unknown_values() {
+        let err = "syslog".parse::<LogOutput>().unwrap_err();
+        assert!(err.contains("unknown log output"));
+        // Empty file: path is empty but still accepted as a File variant.
+        assert!(matches!("file:".parse::<LogOutput>().unwrap(), LogOutput::File(p) if p.as_os_str().is_empty()));
+    }
+
+    #[test]
+    fn desktop_preset_launch_commands() {
+        assert_eq!(DesktopPreset::Labwc.default_launch_cmd(), "labwc");
+        assert_eq!(
+            DesktopPreset::Kde.default_launch_cmd(),
+            "dbus-run-session startplasma-wayland"
+        );
+    }
+
+    #[test]
+    fn desktop_preset_env_vars() {
+        // labwc needs no special env.
+        assert!(DesktopPreset::Labwc.env_vars().is_empty());
+        // KDE injects the standard Plasma session vars.
+        let kde = DesktopPreset::Kde.env_vars();
+        assert!(kde.contains(&("QT_QPA_PLATFORM", "wayland")));
+        assert!(kde.contains(&("XDG_CURRENT_DESKTOP", "KDE")));
+        assert!(kde.contains(&("KDE_FULL_SESSION", "true")));
+    }
+
+    #[test]
     fn mirror_uses_standard_https_without_ssh() -> Result<()> {
         let base = ["lumen", "--output", "DP-1"];
         let origin = ["--browser-origin", "https://desktop.example.net"];

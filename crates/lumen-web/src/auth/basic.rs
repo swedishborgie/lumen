@@ -99,3 +99,111 @@ fn challenge_response() -> Response {
     );
     response
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
+    use axum::response::Response;
+
+    /// Drive the middleware through a real router: protected route returns 200
+    /// when auth passes, otherwise the middleware's challenge response wins.
+    async fn run_middleware(req: axum::extract::Request) -> Response {
+        let app = axum::Router::new()
+            .route("/", axum::routing::get(|| async { StatusCode::OK }))
+            .route_layer(axum::middleware::from_fn(auth_middleware));
+        tower::ServiceExt::oneshot(app, req).await.unwrap()
+    }
+
+    fn headers_with(value: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(header::AUTHORIZATION, HeaderValue::from_str(value).unwrap());
+        h
+    }
+
+    #[test]
+    fn extracts_valid_basic_credentials() {
+        let encoded = base64::engine::general_purpose::STANDARD.encode("alice:s3cret");
+        let h = headers_with(&format!("Basic {encoded}"));
+        assert_eq!(extract_credentials(&h), Some(("alice".into(), "s3cret".into())));
+    }
+
+    #[test]
+    fn password_may_contain_colons() {
+        let encoded = base64::engine::general_purpose::STANDARD.encode("alice:a:b:c");
+        let h = headers_with(&format!("Basic {encoded}"));
+        // split_once splits on the FIRST colon only.
+        assert_eq!(extract_credentials(&h), Some(("alice".into(), "a:b:c".into())));
+    }
+
+    #[test]
+    fn missing_header_is_none() {
+        assert_eq!(extract_credentials(&HeaderMap::new()), None);
+    }
+
+    #[test]
+    fn wrong_scheme_is_rejected() {
+        let h = headers_with("Bearer some-token");
+        assert_eq!(extract_credentials(&h), None);
+    }
+
+    #[test]
+    fn invalid_base64_is_rejected() {
+        let h = headers_with("Basic !!!not-base64!!!");
+        assert_eq!(extract_credentials(&h), None);
+    }
+
+    #[test]
+    fn header_without_colon_is_rejected() {
+        let encoded = base64::engine::general_purpose::STANDARD.encode("nocolon");
+        let h = headers_with(&format!("Basic {encoded}"));
+        assert_eq!(extract_credentials(&h), None);
+    }
+
+    #[test]
+    fn challenge_response_is_401_with_realm() {
+        let resp = challenge_response();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            resp.headers().get(header::WWW_AUTHENTICATE).unwrap(),
+            r#"Basic realm="Lumen""#
+        );
+    }
+
+    #[tokio::test]
+    async fn middleware_challenges_when_username_mismatches_process_owner() {
+        // Force a username mismatch so PAM is never consulted.
+        let _guard = EnvGuard::set("USER", "expected-owner");
+        let encoded = base64::engine::general_purpose::STANDARD.encode("attacker:pw");
+        let req = axum::extract::Request::builder()
+            .header(header::AUTHORIZATION, format!("Basic {encoded}"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = run_middleware(req).await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// Restores an env var on drop; tests run single-threaded per process for
+    /// these because env vars are global.
+    struct EnvGuard {
+        key: &'static str,
+        old: Option<std::ffi::OsString>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: &str) -> Self {
+            let old = std::env::var_os(key);
+            std::env::set_var(key, value);
+            Self { key, old }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.old {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+}

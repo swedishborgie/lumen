@@ -41,3 +41,80 @@ pub fn bgra_to_i420(bgra: &[u8], width: usize, height: usize) -> (Vec<u8>, Vec<u
 
     (y_plane, u_plane, v_plane)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A BGRA pixel with the given r/g/b (alpha ignored).
+    fn bgra(r: u8, g: u8, b: u8) -> [u8; 4] {
+        [b, g, r, 255]
+    }
+
+    #[test]
+    fn pure_white_maps_to_studio_range_luma() {
+        // Chroma planes need at least one 2x2 block, so use a 2x2 image.
+        let px: Vec<u8> = vec![bgra(255, 255, 255); 4].into_iter().flatten().collect();
+        let (y, u, v) = bgra_to_i420(&px, 2, 2);
+        // BT.601 limited-range white: Y=235, U=V=128.
+        assert_eq!(y[0], 235);
+        assert_eq!(u[0], 128);
+        assert_eq!(v[0], 128);
+    }
+
+    #[test]
+    fn pure_black_maps_to_studio_range_luma() {
+        let px: Vec<u8> = vec![bgra(0, 0, 0); 4].into_iter().flatten().collect();
+        let (y, u, v) = bgra_to_i420(&px, 2, 2);
+        assert_eq!(y[0], 16);
+        assert_eq!(u[0], 128);
+        assert_eq!(v[0], 128);
+    }
+
+    #[test]
+    fn pure_red_is_chroma_encoded_correctly() {
+        let px: Vec<u8> = vec![bgra(255, 0, 0); 4].into_iter().flatten().collect();
+        let (y, u, v) = bgra_to_i420(&px, 2, 2);
+        // Y = ((66*255 + 128) >> 8) + 16 = 82
+        assert_eq!(y[0], 82);
+        // U = ((-38*255 + 128) >> 8) + 128 = 90 (arithmetic shift, rounds down)
+        assert_eq!(u[0], 90);
+        // V = ((112*255 + 128) >> 8) + 128 = 240
+        assert_eq!(v[0], 240);
+    }
+
+    #[test]
+    fn chroma_planes_are_quarter_resolution() {
+        // 4x2 image → U/V planes are 2x1 each.
+        let px: Vec<u8> = vec![bgra(10, 20, 30); 4 * 2].into_iter().flatten().collect();
+        let (y, u, v) = bgra_to_i420(&px, 4, 2);
+        assert_eq!(y.len(), 8);
+        assert_eq!(u.len(), 2);
+        assert_eq!(v.len(), 2);
+    }
+
+    #[test]
+    fn chroma_is_averaged_from_top_left_quads() {
+        // U/V are sampled only from even row/col pixels (top-left of each 2x2).
+        let mut px: Vec<u8> = vec![bgra(0, 0, 0); 4 * 2].into_iter().flatten().collect();
+        // Top-left pixel pure red; everything else white.
+        px[0..4].copy_from_slice(&bgra(255, 0, 0));
+        let (_, u, v) = bgra_to_i420(&px, 4, 2);
+        assert_eq!(u[0], 90); // red chroma
+        assert_eq!(v[0], 240);
+        // Remaining chroma samples come from white pixels.
+        assert_eq!(u[1], 128);
+        assert_eq!(v[1], 128);
+    }
+
+    #[test]
+    fn y_values_are_clamped_to_studio_range() {
+        // Even with out-of-gamut-ish inputs the clamp holds; here just verify
+        // extremes land on the boundary values.
+        let px: Vec<u8> = vec![bgra(255, 255, 0); 2 * 2].into_iter().flatten().collect(); // yellow: high luma
+        let (y, _, _) = bgra_to_i420(&px, 2, 2);
+        for &yv in &y {
+            assert!((16..=235).contains(&yv));
+        }
+    }
+}

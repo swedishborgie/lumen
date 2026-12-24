@@ -341,3 +341,66 @@ pub async fn callback_handler(
     tracing::info!(subject, "OAuth2 login successful");
     Redirect::to("/").into_response()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::{HeaderMap, HeaderValue};
+
+    fn cookie_header(value: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(header::COOKIE, HeaderValue::from_str(value).unwrap());
+        h
+    }
+
+    #[test]
+    fn session_token_is_extracted_from_cookie() {
+        let h = cookie_header("lumen_session=abc-123; other=xyz");
+        assert_eq!(session_token(&h), Some("abc-123".to_string()));
+    }
+
+    #[test]
+    fn session_token_ignores_other_cookies() {
+        let h = cookie_header("other=xyz; theme=dark");
+        assert_eq!(session_token(&h), None);
+    }
+
+    #[test]
+    fn missing_cookie_header_is_none() {
+        assert_eq!(session_token(&HeaderMap::new()), None);
+    }
+
+    #[test]
+    fn malformed_cookie_header_is_none() {
+        let h = cookie_header("=novalue; ===");
+        assert_eq!(session_token(&h), None);
+    }
+
+    #[test]
+    fn set_cookie_header_has_required_attributes() {
+        let header = set_cookie_header("tok123");
+        assert!(header.contains("lumen_session=tok123"));
+        assert!(header.contains("HttpOnly"));
+        assert!(header.contains("SameSite=Lax"));
+        assert!(header.contains("Path=/"));
+    }
+
+    #[test]
+    fn clear_cookie_header_expires_immediately() {
+        let header = clear_cookie_header();
+        assert!(header.contains("lumen_session="));
+        assert!(header.to_lowercase().contains("max-age=0"));
+        assert!(header.contains("HttpOnly"));
+    }
+
+    #[test]
+    fn restart_flow_redirects_and_clears_cookie() {
+        let resp = restart_flow("test reason");
+        // `Redirect::to` issues a 303 See Other (the standard POST-redirect
+        // verb change), not a 307.
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(resp.headers().get(header::LOCATION).unwrap(), "/");
+        let cookie = resp.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap();
+        assert!(cookie.contains("Max-Age=0"));
+    }
+}

@@ -7,8 +7,9 @@
 # virtual-keyboard/pointer input injection, and workspace switching over
 # Hyprland's IPC socket.
 #
-# This variant is Arch-based because Ubuntu 25.10 only ships Hyprland 0.41,
-# while lumen's workspace picker needs the Lua-era IPC (>= 0.55). The heavy
+# This variant is Arch-based because Ubuntu 26.04 LTS only ships an older
+# Hyprland, while lumen's workspace picker needs the Lua-era IPC (>= 0.55).
+# The heavy
 # compile still happens in an inline builder stage within this file; the runtime
 # starts from clean Arch and copies only the finished binaries out.
 #
@@ -34,7 +35,7 @@
 # ── Stage 1: Planner ──────────────────────────────────────────────────────────
 # Computes a cargo-chef recipe from the workspace manifests. Intentionally
 # minimal — only Rust + cargo-chef, not the full C/C++ library stack.
-FROM docker.io/ubuntu:25.10 AS planner
+FROM docker.io/ubuntu:26.04 AS planner
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -71,7 +72,7 @@ RUN cargo chef prepare --recipe-path recipe.json
 # 2. Compiles all third-party dependencies from the recipe (cached layer;
 #    invalidated only when Cargo.toml / Cargo.lock changes).
 # 3. Compiles the application code on top (fast; re-runs on source changes).
-FROM docker.io/ubuntu:25.10 AS builder
+FROM docker.io/ubuntu:26.04 AS builder
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -130,7 +131,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # ── Rust toolchain ─────────────────────────────────────────────────────────────
 # Pinned (not `stable`) so the fmt gate matches .github/workflows/ci.yml;
 # floating toolchains can reformat differently across rustc releases.
-RUN curl https://sh.rustup.rs -sSf | sh -s -- -y --default-toolchain 1.93.0 --profile minimal
+RUN curl https://sh.rustup.rs -sSf | sh -s -- -y --default-toolchain 1.98.0 --profile minimal
 ENV PATH="/root/.cargo/bin:${PATH}"
 
 # rustfmt: the build doubles as the formatting gate for release builds too,
@@ -168,7 +169,9 @@ ENV LUMEN_VERSION=$LUMEN_VERSION
 RUN cargo fmt --all --check
 
 RUN cargo build --release -p lumen --bin lumen && cargo build --release -p lumen-e2e-fixture --bin lumen-e2e-fixture
-FROM docker.io/archlinux:latest AS runtime
+# Arch has no LTS releases; pin the rolling snapshot tag so rebuilds are
+# reproducible. Bump to a newer base-<date> tag when updating.
+FROM docker.io/archlinux:base-20261220.0.641360 AS runtime
 
 ENV LANG=C.UTF-8
 ENV LC_ALL=C.UTF-8

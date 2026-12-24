@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 anyhow      = { workspace = true }
 tokio       = { workspace = true, features = ["full"] }
-str0m       = "0.24"
+str0m       = "0.26"
 futures-util = "0.3"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "stream", "rustls-tls-webpki-roots"] }
 serde_json  = { workspace = true }

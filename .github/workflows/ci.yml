@@ -34,10 +34,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      # Pinned so the fmt/clippy gate matches docker/Dockerfile (rustup 1.93);
+      # Pinned so the fmt/clippy gate matches docker/Dockerfile (rustup 1.98);
       # a floating `stable` can reformat differently across releases.
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.93.0
+        uses: dtolnay/rust-toolchain@1.98.0
         with:
           components: clippy, rustfmt
 
@@ -135,7 +135,7 @@ jobs:
 
       # Pinned to match the unit job and docker/Dockerfile (see comment there).
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.93.0
+        uses: dtolnay/rust-toolchain@1.98.0
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2

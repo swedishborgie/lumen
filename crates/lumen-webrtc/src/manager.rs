@@ -67,3 +67,46 @@ impl SessionManager {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn peer_count_starts_at_zero() {
+        let mgr = SessionManager::new(SessionConfig::default());
+        assert_eq!(mgr.peer_count().load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn peer_count_handle_is_shared_and_cloneable() {
+        let mgr = SessionManager::new(SessionConfig::default());
+        let handle = mgr.peer_count();
+        // The encoder task uses this handle; cloning must not create a new counter.
+        let handle2 = handle.clone();
+        handle.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(handle2.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn all_sessions_empty_initially() {
+        let mgr = SessionManager::new(SessionConfig::default());
+        assert!(mgr.all_sessions().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn get_session_returns_none_for_unknown_id() {
+        let mgr = SessionManager::new(SessionConfig::default());
+        assert!(mgr.get_session(&SessionId::new()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn remove_session_is_idempotent() {
+        let mgr = SessionManager::new(SessionConfig::default());
+        let id = SessionId::new();
+        // Removing a non-existent session must not panic or underflow peer_count.
+        mgr.remove_session(&id).await;
+        mgr.remove_session(&id).await;
+        assert_eq!(mgr.peer_count().load(Ordering::Relaxed), 0);
+    }
+}

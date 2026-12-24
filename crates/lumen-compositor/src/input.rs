@@ -481,7 +481,7 @@ mod tests {
         let ev: InputEvent = serde_json::from_str(json).unwrap();
         match ev {
             InputEvent::PointerAxis {
-                x,
+                x: _,
                 y,
                 source,
                 v120_x,

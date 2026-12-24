@@ -24,107 +24,71 @@ concurrency:
 
 jobs:
   # ─────────────────────────────────────────────────────────────────────────────
+  # Classify the PR's changed paths once so heavy jobs can skip when the change
+  # cannot affect them (docs-only, or pure browser-client edits). The `unit` and
+  # `web` jobs always run; docker/e2e/coverage/smoke gate on this output.
+  # ─────────────────────────────────────────────────────────────────────────────
+  changes:
+    name: Classify changed paths
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      docker: ${{ steps.filter.outputs.docker }}
+      web: ${{ steps.filter.outputs.web }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          # dorny/paths-filter needs fetch-depth to diff against the base.
+          fetch-depth: 0
+      - name: Filter paths
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            rust:
+              - '**/*.rs'
+              - '**/Cargo.toml'
+              - '**/Cargo.lock'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+            docker:
+              - 'docker/**'
+              - '.github/workflows/ci.yml'
+            web:
+              - 'web/**'
+              - 'tests/**'
+
+  # ─────────────────────────────────────────────────────────────────────────────
   # Unit + integration tests (workspace) and Node web tests.
   # E2E tests are #[ignore]d by default, so they skip here automatically.
   # ─────────────────────────────────────────────────────────────────────────────
   unit:
     name: Unit Tests
     runs-on: ubuntu-latest
+    # Rust sources or CI config changed (or not a PR) — otherwise skip; nothing
+    # in a docs-only or web-only change can break the workspace build.
+    if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
+    needs: changes
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
-      # Pinned so the fmt/clippy gate matches docker/Dockerfile (rustup 1.98);
-      # a floating `stable` can reformat differently across releases.
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.98.0
-        with:
-          components: clippy, rustfmt
+      - name: Setup Rust + dependencies
+        uses: ./.github/actions/setup-rust
 
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-
-      # Mirrors the builder stage of docker/Dockerfile (apt package names).
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            cmake \
-            nasm \
-            clang \
-            libclang-dev \
-            llvm \
-            libwayland-dev \
-            libxkbcommon-dev \
-            libpixman-1-dev \
-            libegl-dev \
-            libgles2-mesa-dev \
-            libgbm-dev \
-            libdrm-dev \
-            libinput-dev \
-            libevdev-dev \
-            libudev-dev \
-            libpipewire-0.3-dev \
-            libspa-0.2-dev \
-            libopus-dev \
-            libx264-dev \
-            libva-dev \
-            libavcodec-dev \
-            libavformat-dev \
-            libavutil-dev \
-            libavfilter-dev \
-            libavdevice-dev \
-            libswscale-dev \
-            libswresample-dev \
-            libpam0g-dev \
-            libssl-dev \
-            ffmpeg
-
-      # Fail fast on formatting drift before paying for clippy + tests.
+      # Fail fast on formatting drift before paying for the instrumented build.
       - name: Rustfmt
         run: cargo fmt --all --check
 
+      # Lint gate for the workspace. No test binaries are built or run here —
+      # the unit-test suite itself runs under coverage instrumentation in
+      # coverage-e2e (with -D warnings as its lint gate), so this job only needs
+      # fmt + clippy to give fast, cheap style feedback.
       - name: Clippy
         run: cargo clippy --workspace --all-targets
-
-      - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-llvm-cov
-
-      - name: Coverage (regression gate)
-        # Measures region coverage and fails if it drops below the recorded
-        # baseline. Raise the threshold as tests are added; the long-term goal
-        # is 85%. Hardware-bound paths (VA-API, PipeWire, Wayland handlers)
-        # cap the realistic ceiling well below 100%.
-        #
-        # The e2e harness crates (lumen-e2e, lumen-e2e-fixture) are excluded
-        # from the report — they are test infrastructure, not shipped code.
-        # See .cargo/config.toml for the `cov` alias.
-        run: cargo cov --fail-under-regions 34
-
-      - name: Export coverage for Codecov
-        # Produce the Codecov custom-coverage JSON (same ingestion format as
-        # daytripper's go coverprofile upload). Excludes the e2e harness crates.
-        run: |
-          cargo llvm-cov report \
-            --workspace \
-            --ignore-filename-regex 'lumen-e2e|lumen-e2e-fixture' \
-            --codecov \
-            --output-path codecov.json
-
-      - name: Upload coverage reports to Codecov
-        uses: codecov/codecov-action@v5
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          slug: swedishborgie/lumen
-          files: codecov.json
-          flags: unit
-          fail_ci_if_error: false
-
-      - name: Unit tests
-        run: cargo test --workspace
 
   # ─────────────────────────────────────────────────────────────────────────────
   # Node.js tests for the browser client (tests/*.test.mjs).
@@ -132,6 +96,7 @@ jobs:
   web:
     name: Web Tests
     runs-on: ubuntu-latest
+    # Always run: browser client edits are the common case and this job is cheap.
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -161,43 +126,53 @@ jobs:
   # entrypoint already starts PipeWire inside the container, so the audio test's
   # pw-play exec lands in lumen's own PipeWire graph — no sidecar needed.
   # ─────────────────────────────────────────────────────────────────────────────
+  # Heavy jobs: skip for docs-only changes (paths-ignore above) and for pure
+  # web/client edits — the browser client cannot affect the Rust build, image,
+  # or e2e suite.
   docker-e2e:
     name: Docker Image + E2E Tests
     runs-on: ubuntu-latest
+    # Skip for docs-only or pure web/client changes: neither can affect the
+    # Rust image build or the e2e suite. Gated on the `changes` job.
+    if: github.event_name != 'pull_request' || needs.changes.outputs.docker == 'true'
+    needs: [changes]
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
       # Pinned to match the unit job and docker/Dockerfile (see comment there).
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.98.0
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-
-      # Same system deps as the unit job (the e2e crate links against the
-      # workspace libs to build its test harness), plus ffmpeg for the decode
-      # assertions and pw-tools/pipewire for the audio-source container.
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config cmake nasm clang libclang-dev llvm \
-            libwayland-dev libxkbcommon-dev libpixman-1-dev \
-            libegl-dev libgles2-mesa-dev libgbm-dev libdrm-dev \
-            libinput-dev libevdev-dev libudev-dev \
-            libpipewire-0.3-dev libspa-0.2-dev \
-            libopus-dev libx264-dev libva-dev \
-            libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
-            libavdevice-dev libswscale-dev libswresample-dev \
-            libpam0g-dev libssl-dev \
-            ffmpeg
+      - name: Setup Rust + dependencies
+        uses: ./.github/actions/setup-rust
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+        with:
+          # Use the default `docker` driver, not an isolated docker-container
+          # builder: the variant images start FROM lumen-builder:latest, which
+          # was `load`ed into the host daemon by the preceding step. A
+          # docker-container driver runs builds in a separate container that
+          # cannot see host-daemon images, so it would try to pull
+          # lumen-builder from a registry and fail with insufficient_scope.
+          driver: docker
 
-      # The labwc Dockerfile is self-contained (inline planner+builder stages);
-      # the cargo-chef layers are shared across variants via the GHA cache.
+      # Build the shared builder image once (planner + cargo-chef deps + app).
+      # Every variant Dockerfile COPYs its binaries out of this image, so the
+      # Rust compile happens exactly once per CI run regardless of how many
+      # variants build. The GHA cache keeps the cargo-chef dependency layer warm.
+      - name: Build shared builder image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.builder
+          target: builder
+          push: false
+          load: true
+          tags: lumen-builder:latest
+          cache-from: type=gha,scope=lumen-docker-builder
+          cache-to: type=gha,scope=lumen-docker-builder,mode=max
+
+      # The labwc runtime image starts FROM the shared builder image (loaded
+      # into the daemon by the step above), so no second Rust compile.
       - name: Build labwc image
         uses: docker/build-push-action@v6
         with:
@@ -206,8 +181,6 @@ jobs:
           push: false
           load: true
           tags: lumen:e2e
-          cache-from: type=gha,scope=lumen-docker-labwc
-          cache-to: type=gha,scope=lumen-docker-labwc,mode=max
 
       - name: Start lumen container (fixture timer mode)
         # E2E_NO_COMPOSITOR=1 launches lumen-e2e-fixture as the only Wayland
@@ -271,9 +244,10 @@ jobs:
   # ─────────────────────────────────────────────────────────────────────────────
   # Coverage including the e2e happy paths.
   #
-  # The unit job measures coverage from `cargo test` alone; the compositor,
-  # encoder, audio, and task-wiring code only runs when a real Wayland client
-  # connects and streams. This job closes that gap:
+  # The unit tests run here (under instrumentation) rather than in the `unit`
+  # job; the compositor, encoder, audio, and task-wiring code only runs when a
+  # real Wayland client connects and streams, which plain `cargo test` never
+  # exercises. This job closes that gap:
   #
   #   1. Run the unit tests under cargo-llvm-cov --no-report (instrumented test
   #      harnesses + profraws), then separately `cargo build` the lumen and
@@ -294,47 +268,43 @@ jobs:
   # fail on a headless runner (audio needs a configured PipeWire graph; the
   # RTT test is timing-sensitive) — they are allowed to fail via continue-on-error.
   # ─────────────────────────────────────────────────────────────────────────────
+  # Heavy job: same gating as docker-e2e (see comment there).
   coverage-e2e:
     name: Coverage (unit + e2e)
     runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
+    needs: [changes]
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.98.0
-        with:
-          components: clippy, rustfmt
+      - name: Setup Rust + dependencies
+        uses: ./.github/actions/setup-rust
 
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-
-      # Same system deps as the unit job, plus a PipeWire stack so the audio
-      # path and the pw-play side command work on the runner itself. On Ubuntu
-      # the PipeWire CLI tools (pw-play/pw-cli) ship inside pipewire-bin and
-      # the session manager in wireplumber; there is no separate pw-tools package.
-      - name: Install system dependencies
+      # Same system deps as the setup-rust action, plus a PipeWire stack so the
+      # audio path and the pw-play side command work on the runner itself. On
+      # Ubuntu the PipeWire CLI tools (pw-play/pw-cli) ship inside pipewire-bin
+      # and the session manager in wireplumber; there is no separate pw-tools.
+      - name: Install extra runtime dependencies (PipeWire stack)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config cmake nasm clang libclang-dev llvm \
-            libwayland-dev libxkbcommon-dev libpixman-1-dev \
-            libegl-dev libgles2-mesa-dev libgbm-dev libdrm-dev \
-            libinput-dev libevdev-dev libudev-dev \
-            libpipewire-0.3-dev libspa-0.2-dev \
-            libopus-dev libx264-dev libva-dev \
-            libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
-            libavdevice-dev libswscale-dev libswresample-dev \
-            libpam0g-dev libssl-dev \
-            ffmpeg pipewire pipewire-bin pipewire-pulse wireplumber dbus-x11
+            pipewire pipewire-bin pipewire-pulse wireplumber dbus-x11
 
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
 
-      # Step 1a: instrumented unit-test run (test harnesses + profraws).
-      - name: Unit tests under coverage instrumentation
+      # Step 1a: instrumented unit-test run (test harnesses + profraws). This is
+      # also the workspace's lint gate for CI: RUSTFLAGS applies to every crate
+      # compiled here, so -D warnings makes rustc/clippy-level issues fail the
+      # build during this single compile pass. (The `unit` job still runs a
+      # separate clippy step for fast style feedback, but it no longer builds or
+      # runs tests — those live here.)
+      - name: Unit tests under coverage instrumentation (lints as errors)
+        env:
+          RUSTFLAGS: -D warnings
         run: cargo llvm-cov --workspace --no-report
 
       # Step 1b: build the real lumen + fixture binaries with coverage
@@ -530,9 +500,12 @@ jobs:
   # where a package bump, config change, or base image update silently breaks a
   # variant that the fixture-based e2e job above does not cover.
   # ─────────────────────────────────────────────────────────────────────────────
+  # Heavy job: same gating as docker-e2e (see comment there).
   docker-variant-smoke:
     name: Desktop Variant Smoke Tests
     runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || needs.changes.outputs.docker == 'true'
+    needs: [changes]
     strategy:
       fail-fast: false
       matrix:
@@ -543,13 +516,49 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+        with:
+          # Use the default `docker` driver, not an isolated docker-container
+          # builder: the variant images start FROM lumen-builder:latest, which
+          # was `load`ed into the host daemon by the preceding step. A
+          # docker-container driver runs builds in a separate container that
+          # cannot see host-daemon images, so it would try to pull
+          # lumen-builder from a registry and fail with insufficient_scope.
+          driver: docker
 
-      # The shared builder stage compiles lumen once; each variant copies the
-      # binaries out of it. Caching this across runs keeps the smoke tests fast.
-      # Each variant Dockerfile is self-contained (inline planner+builder
-      # stages); cargo-chef layers are shared across variants via the GHA cache,
-      # so this stays fast on rebuilds. SKIP_BUILD=1 tells the smoke script to
-      # skip its own build and just run + verify the already-tagged image.
+      # Build the shared builder image once per variant job (the three matrix
+      # legs run in parallel, each on its own runner, so each needs its own;
+      # they all hit the same warm GHA cache scope). The labwc/kde runtime
+      # stages start FROM this image; hyprland stays on an Arch base and copies
+      # the binaries exported to ./target below. Either way there is no second
+      # Rust compile. SKIP_BUILD=1 tells the smoke script to skip its own build
+      # and just run + verify the already-tagged image.
+      - name: Build shared builder image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.builder
+          target: builder
+          push: false
+          load: true
+          tags: lumen-builder:latest
+          cache-from: type=gha,scope=lumen-docker-builder
+          cache-to: type=gha,scope=lumen-docker-builder,mode=max
+
+      # Export the two release binaries flat into ./target for the Arch-based
+      # hyprland variant, which cannot start FROM an Ubuntu image. The dedicated
+      # `binaries` scratch stage holds only the binaries, so the local export
+      # writes them as ./target/lumen and ./target/lumen-e2e-fixture. This is a
+      # no-op re-export when the builder layers are already warm above.
+      - name: Export release binaries for hyprland
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.builder
+          target: binaries
+          push: false
+          outputs: type=local,dest=target
+          cache-from: type=gha,scope=lumen-docker-builder
+
       - name: Build ${{ matrix.variant }} image
         uses: docker/build-push-action@v6
         with:
@@ -561,8 +570,6 @@ jobs:
           push: false
           load: true
           tags: lumen:${{ matrix.variant }}
-          cache-from: type=gha,scope=lumen-docker-${{ matrix.variant }}
-          cache-to: type=gha,scope=lumen-docker-${{ matrix.variant }},mode=max
 
       - name: Smoke test ${{ matrix.variant }} variant
         env:

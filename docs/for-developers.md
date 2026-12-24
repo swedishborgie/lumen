@@ -22,7 +22,23 @@ This page covers everything you need to build Lumen from source, run it locally,
 
 ## Build Prerequisites
 
-Lumen links against several native libraries. Install the development headers for your distribution before running `cargo build`.
+### Nix (recommended)
+
+The repository is a flake with a ready-made dev shell that provides every native dependency (Rust toolchain, FFmpeg, PipeWire, Wayland, libpam, VA-API, etc.) plus the `LIBCLANG_PATH`/`BINDGEN_EXTRA_CLANG_ARGS` that bindgen-based crates need:
+
+```bash
+nix develop
+cargo build --release
+```
+
+No system package installation required. The shell also pins the Rust toolchain to the version CI uses.
+
+### Per-distro packages
+
+If you prefer not to use Nix, install the development headers for your distribution before running `cargo build`.
+
+> [!NOTE]
+> Crates using bindgen (FFmpeg, PAM, DRM) need `libclang` discoverable via `LIBCLANG_PATH`. On most distros installing `clang`/`llvm` is enough; on NixOS set `LIBCLANG_PATH` to the `llvmPackages.libclang.lib` store path (the flake dev shell does this automatically).
 
 ### Fedora / RHEL
 

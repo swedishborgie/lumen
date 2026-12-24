@@ -1,0 +1,69 @@
+# Shared Rust toolchain + system dependency setup for CI jobs that compile the
+# workspace (unit, docker-e2e, coverage-e2e). Consolidated here so:
+#   - the apt package list exists in exactly one place (it used to be
+#     copy-pasted into three jobs and could drift), and
+#   - all jobs share one rust-cache key, so a cache written by any of them
+#     warms the others instead of each job maintaining its own scope.
+
+name: Setup Rust + system dependencies
+description: Pinned Rust toolchain, shared-key cargo cache, and workspace apt deps
+
+runs:
+  using: composite
+  steps:
+    # Pinned so fmt/clippy match docker/Dockerfile (rustup 1.98); a floating
+    # `stable` can reformat differently across releases. rust-toolchain.toml
+    # at the repo root pins the same version for local dev.
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@1.98.0
+      with:
+        components: clippy, rustfmt
+
+    # `shared-key` collapses the cache of every job that uses this action into
+    # one warm entry (keyed on OS + rust version + lockfile hash) instead of
+    # each job keeping its own per-job scope.
+    - name: Cache cargo
+      uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: v2-${{ runner.os }}-deps
+
+    # Mirrors the builder stage of docker/Dockerfile (apt package names).
+    # Covers everything the workspace crates link against: wayland, xkbcommon,
+    # pixman, EGL/GLES/GBM, DRM/input/udev, PipeWire/SPA, Opus, x264, VA-API,
+    # and the full FFmpeg suite.
+    - name: Install system dependencies
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          pkg-config \
+          cmake \
+          nasm \
+          clang \
+          libclang-dev \
+          llvm \
+          libwayland-dev \
+          libxkbcommon-dev \
+          libpixman-1-dev \
+          libegl-dev \
+          libgles2-mesa-dev \
+          libgbm-dev \
+          libdrm-dev \
+          libinput-dev \
+          libevdev-dev \
+          libudev-dev \
+          libpipewire-0.3-dev \
+          libspa-0.2-dev \
+          libopus-dev \
+          libx264-dev \
+          libva-dev \
+          libavcodec-dev \
+          libavformat-dev \
+          libavutil-dev \
+          libavfilter-dev \
+          libavdevice-dev \
+          libswscale-dev \
+          libswresample-dev \
+          libpam0g-dev \
+          libssl-dev \
+          ffmpeg

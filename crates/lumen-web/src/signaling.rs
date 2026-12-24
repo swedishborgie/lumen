@@ -605,9 +605,10 @@ mod tests {
 fn test_signaling_state() -> SignalingState {
     let (input_tx, _input_rx) = mpsc::channel(8);
     let (resize_tx, _resize_rx) = mpsc::channel(8);
-    let (cap_tx, cap_rx) = tokio::sync::watch::channel(crate::types::ServerCapabilities::default());
-    let (codec_tx_inner, codec_rx) = tokio::sync::watch::channel("h264".to_string());
-    let (fps_tx_inner, fps_rx) = tokio::sync::watch::channel(30.0);
+    let (_cap_tx, cap_rx) =
+        tokio::sync::watch::channel(crate::types::ServerCapabilities::default());
+    let (codec_tx_inner, _codec_rx) = tokio::sync::watch::channel("h264".to_string());
+    let (fps_tx_inner, _fps_rx) = tokio::sync::watch::channel(30.0);
     SignalingState {
         sessions: lumen_webrtc::SessionManager::new(lumen_webrtc::SessionConfig::default()),
         input_tx,
@@ -635,8 +636,9 @@ fn test_signaling_state() -> SignalingState {
 
 #[cfg(test)]
 mod handler_tests {
+    // IntoResponse is already in scope via `use super::*` (the handlers' return
+    // types pull it in); no separate import needed here.
     use super::*;
-    use axum::response::IntoResponse as _;
 
     #[tokio::test]
     async fn config_handler_reports_ice_and_capabilities() {

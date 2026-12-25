@@ -256,6 +256,40 @@ jobs:
       - name: Docker image build smoke test passed
         run: echo "docker/Dockerfile (labwc) built successfully"
 
+      # Provision a PipeWire graph so the audio e2e test can actually run:
+      # without it lumen's capture sink has nothing to attach to and the test
+      # skips (pw-cli ls Node fails). The daemons are started inside one
+      # `systemd-run --user --scope` unit so they survive into later steps'
+      # shells (plain background jobs die with their step's shell).
+      - name: Install + start PipeWire (for the audio e2e test)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pipewire pipewire-bin pipewire-pulse wireplumber dbus-x11
+          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+          systemd-run --user --scope --unit=lumen-e2e-pipewire bash -c '
+            pipewire & sleep 2
+            pipewire-pulse & sleep 1
+            wireplumber & sleep 2
+            pw-cli ls Node >/dev/null
+          ' || { echo "PipeWire graph not up" >&2; exit 1; }
+          # Re-check from this step's shell to prove the graph outlived the scope.
+          pw-cli ls Node >/dev/null && echo "pipewire graph ready"
+
+      # No continue-on-error: the e2e suite must pass. Environment-dependent
+      # tests (audio, RTT) skip themselves via capability checks inside the
+      # harness rather than being blanket-swallowed here.
+      - name: Run e2e tests
+        env:
+          LUMEN_E2E_URL: ws://127.0.0.1:8080/ws/signal
+          # GitHub runners ship Docker, not Podman.
+          LUMEN_CONTAINER_CMD: docker
+          XDG_RUNTIME_DIR: /run/user/1000
+        # --test-threads=1: the fixture event log and container state are shared
+        # across tests (input/clipboard assertions read one container's file).
+        run: cargo test -p lumen-e2e --test e2e -- --ignored --nocapture --test-threads=1
+
       - name: Run e2e tests
         env:
           LUMEN_E2E_URL: ws://127.0.0.1:8080/ws/signal
@@ -407,10 +441,9 @@ jobs:
           fi
 
       # Step 3: run the e2e suite in direct mode against the instrumented server.
-      # Audio + RTT tests are timing/hardware sensitive on a headless runner;
-      # allow them to fail without failing the job.
+      # No continue-on-error: capability-sensitive tests (audio, RTT) skip
+      # themselves inside the harness, so any failure here is a real regression.
       - name: Run e2e tests (direct mode)
-        continue-on-error: true
         env:
           LUMEN_E2E_URL: ws://127.0.0.1:8080/ws/signal
           LUMEN_E2E_MODE: direct

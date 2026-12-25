@@ -18,6 +18,10 @@ description: "Set up a build environment to develop and contribute to Lumen."
 
 This page covers everything you need to build Lumen from source, run it locally, and get oriented enough to start contributing.
 
+> Before opening a pull request, read [`CONTRIBUTING.md`](../CONTRIBUTING.md) —
+> it lists the CI-enforced rules (lint policy, panic hygiene, architecture
+> constraints) and the PR checklist.
+
 ---
 
 ## Build Prerequisites

@@ -1,3 +1,6 @@
+// Test code may use unwrap/expect freely — a failed assertion should panic.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! End-to-end tests against a running lumen container.
 //!
 //! These tests are `#[ignore]`d by default because they require:

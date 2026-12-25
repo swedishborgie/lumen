@@ -266,6 +266,9 @@ impl Compositor {
             xdg_activation_state,
             primary_selection_state,
             popups,
+            // Width/height come from config validation (max 4096 per edge), so
+            // the product cannot overflow usize on any supported platform.
+            #[allow(clippy::expect_used)]
             frame_buffer: vec![
                 0u8;
                 usize::try_from(width * height * 4)
@@ -350,7 +353,7 @@ impl Compositor {
                     Ok(PostAction::Continue)
                 },
             )
-            .expect("Failed to insert Wayland display source");
+            .map_err(|e| anyhow::anyhow!("Failed to insert Wayland display source: {e}"))?;
 
         // -----------------------------------------------------------------------
         // Wayland socket source
@@ -404,7 +407,7 @@ impl Compositor {
                     tracing::error!("Failed to add Wayland client: {:?}", e);
                 }
             })
-            .expect("Failed to insert Wayland socket source");
+            .map_err(|e| anyhow::anyhow!("Failed to insert Wayland socket source: {e}"))?;
         // Keep the original tracker alive (it's cloned per-client but the
         // sender is taken on first use).
         let _tracker = tracker;
@@ -438,7 +441,7 @@ impl Compositor {
                     CalloopEvent::Closed => {}
                 }
             })
-            .expect("Failed to insert command channel source");
+            .map_err(|e| anyhow::anyhow!("Failed to insert command channel source: {e}"))?;
 
         // -----------------------------------------------------------------------
         // Clipboard bridge (optional, requires --inner-display)
@@ -459,7 +462,7 @@ impl Compositor {
                         &bridge_write_rx,
                     );
                 })
-                .expect("Failed to spawn clipboard bridge thread");
+                .map_err(|e| anyhow::anyhow!("Failed to spawn clipboard bridge thread: {e}"))?;
         }
 
         // -----------------------------------------------------------------------
@@ -530,7 +533,7 @@ impl Compositor {
                     TimeoutAction::ToDuration(Duration::from_secs(1))
                 }
             })
-            .expect("Failed to insert frame timer");
+            .map_err(|e| anyhow::anyhow!("Failed to insert frame timer: {e}"))?;
 
         // -----------------------------------------------------------------------
         // Run
@@ -655,7 +658,13 @@ pub(crate) fn apply_clipboard_write(state: &mut AppState, text: String) {
     // Record the text before setting the selection so that if the Wayland client
     // echoes the selection back (common when the browser runs inside lumen), the
     // deduplication in check_pending_clipboard_read will suppress the echo.
-    *state.clipboard_sent_text.lock().unwrap() = Some(text.clone());
+    // Mutex poison policy: a poisoned lock means another thread already
+    // panicked while holding it — panicking here adds no new failure mode.
+    {
+        #[allow(clippy::unwrap_used)]
+        let mut sent_text = state.clipboard_sent_text.lock().unwrap();
+        *sent_text = Some(text.clone());
+    }
     state.clipboard_contents = Some(text.clone());
     set_data_device_selection::<AppState>(
         &state.dh,
@@ -744,6 +753,9 @@ pub(crate) fn check_pending_clipboard_read(state: &mut AppState) {
                     // Deduplicate: if the text matches what we last broadcast, this is an echo
                     // (e.g. the browser running inside lumen reflecting our own clipboard_update
                     // back via wl_data_device::set_selection). Skip to break the feedback loop.
+                    // Mutex poison policy: a poisoned lock means another thread already
+                    // panicked while holding it.
+                    #[allow(clippy::unwrap_used)]
                     let mut guard = sent_text.lock().unwrap();
                     if guard.as_deref() == Some(text.as_str()) {
                         tracing::debug!("Clipboard dedup: skipping echo");
@@ -797,7 +809,8 @@ fn allocate_offscreen_ring(
             )
             .with_context(|| format!("Failed to create GBM BO #{i} for offscreen ring"))?;
         let modifier = u64::from(bo.modifier());
-        let dmabuf = crate::state::create_dmabuf_from_bo(&bo);
+        let dmabuf = crate::state::create_dmabuf_from_bo(&bo)
+            .with_context(|| format!("Failed to build dmabuf for offscreen ring BO #{i}"))?;
         ring.push((bo, dmabuf, modifier));
     }
     tracing::debug!(

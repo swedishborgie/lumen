@@ -4,6 +4,9 @@
 //! scripted in-memory source implements the same trait as `PipeWireSink` and
 //! drives identical accumulation / gating behaviour.
 
+// Test code may use unwrap/expect freely — a failed assertion should panic.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::time::Duration;
 
 use lumen_audio::source::PcmSource;

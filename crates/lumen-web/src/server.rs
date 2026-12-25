@@ -269,6 +269,8 @@ async fn watch_tls_cert(
 }
 
 #[cfg(test)]
+// Test code may use unwrap/expect freely — a failed assertion should panic.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;

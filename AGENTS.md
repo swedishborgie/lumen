@@ -56,7 +56,8 @@ See [channel wiring diagram](./dev-docs/components/main-application.md#channel-w
 
 - Library crates: `thiserror` for typed errors, returned as `Result<T, CrateError>`.
 - Main binary: `anyhow` for context-enriched results.
-- Don't use `unwrap()` in library code; prefer `?` with context.
+- Don't use `unwrap()` in library code; prefer `?` with context. Enforced by
+  clippy (`unwrap_used = deny`, `expect_used = warn`) — see Style below.
 
 ---
 
@@ -144,7 +145,20 @@ Prerequisites: `libx264`, `libva`, `libdrm`, `libopus`, `libwayland-dev`, PipeWi
 
 ## Style
 
-- No `unwrap()` in library crates.
+- **Panic hygiene** (enforced by workspace clippy lints):
+  - `.unwrap()` is **denied** in the six core library crates
+    (`lumen-compositor`, `lumen-audio`, `lumen-encode`, `lumen-webrtc`,
+    `lumen-web`, plus `lumen-turn`/`lumen-gamepad`). The `lumen` binary crate
+    and `lumen-e2e-fixture` opt out (fatal-by-design startup; test infra).
+  - `.expect()` is allowed everywhere but **must** carry a message stating the
+    invariant, so it stays visible in review.
+  - Accepted panic sites, each marked with a comment/`#[allow]`:
+    *mutex poison* — a poisoned lock means another thread already panicked,
+    so panicking adds no new failure mode; *infallible static parses* —
+    constant literals like `"127.0.0.1".parse()`; *Smithay client data* —
+    inserted for every client at connect time.
+  - Test code (`#[cfg(test)]` modules, `tests/`) is exempt via module-level
+    `#[allow]` — a failed assertion should panic.
 - No blocking calls on the Tokio async runtime — use `spawn_blocking` for anything CPU-bound or that calls blocking I/O.
 - Prefer `Bytes` (zero-copy) over `Vec<u8>` for data that crosses task boundaries (frames, packets).
 - Document public API items with `///` doc comments.

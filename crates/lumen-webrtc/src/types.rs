@@ -42,7 +42,9 @@ pub struct SessionConfig {
 impl Default for SessionConfig {
     fn default() -> Self {
         Self {
-            bind_addr: "0.0.0.0:0".parse().unwrap(),
+            // Static literal — parsing can never fail.
+            #[allow(clippy::expect_used)]
+            bind_addr: "0.0.0.0:0".parse().expect("static address"),
             turn: None,
             extra_candidate_ips: Vec::new(),
         }

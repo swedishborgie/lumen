@@ -83,7 +83,8 @@ pub async fn setup(args: &Args) -> Result<TurnSetup> {
             }
             ip
         })
-        .unwrap_or_else(|| "127.0.0.1".parse().unwrap());
+        // Static literal — parsing can never fail.
+        .unwrap_or_else(|| "127.0.0.1".parse().expect("static address"));
 
     if args.turn_port > 0 {
         // Resolve credentials: use explicit values if provided, otherwise generate

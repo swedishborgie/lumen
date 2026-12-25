@@ -123,7 +123,9 @@ impl WebRtcSession {
         }
         let mut rtc = rtc_config.build(Instant::now());
 
-        let loopback: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        // Static literal — parsing can never fail.
+        #[allow(clippy::expect_used)]
+        let loopback: std::net::IpAddr = "127.0.0.1".parse().expect("static address");
         let loopback_addr = std::net::SocketAddr::new(loopback, port);
         let outbound_addr = std::net::SocketAddr::new(outbound_ip, port);
 
@@ -453,12 +455,16 @@ impl WebRtcSession {
     /// Since the socket is bound to `0.0.0.0`, `local_addr()` returns `0.0.0.0:port`
     /// which str0m doesn't recognise. We pick the registered candidate whose IP
     /// is in the same address family and scope (loopback ↔ loopback, else LAN).
-    fn resolve_local_addr(&self, source_ip: std::net::IpAddr) -> std::net::SocketAddr {
-        resolve_local_addr_impl(
+    fn resolve_local_addr(&self, source_ip: std::net::IpAddr) -> Option<std::net::SocketAddr> {
+        // The socket is alive for the whole session lifetime; if querying its
+        // local address ever fails there is nothing sensible to do with the
+        // packet, so surface None and let the caller drop it.
+        let local = self.socket.local_addr().ok()?;
+        Some(resolve_local_addr_impl(
             &self.local_candidates,
             source_ip,
-            self.socket.local_addr().unwrap(),
-        )
+            local,
+        ))
     }
 
     /// Drive the str0m I/O state machine once. Must be called in a tight loop.
@@ -496,7 +502,9 @@ impl WebRtcSession {
                 Ok((n, remote_addr)) => {
                     // Map the wildcard-bound socket address to the matching real
                     // local candidate IP so str0m can find the right candidate pair.
-                    let destination = self.resolve_local_addr(remote_addr.ip());
+                    let Some(destination) = self.resolve_local_addr(remote_addr.ip()) else {
+                        continue;
+                    };
                     let recv = Receive {
                         proto: Protocol::Udp,
                         source: remote_addr,
@@ -640,6 +648,8 @@ fn resolve_local_addr_impl(
 }
 
 #[cfg(test)]
+// Test code may use unwrap/expect freely — a failed assertion should panic.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

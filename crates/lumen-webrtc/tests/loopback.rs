@@ -1,3 +1,6 @@
+// Test code may use unwrap/expect freely — a failed assertion should panic.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! In-process WebRTC loopback test.
 //!
 //! Pairs a [`WebRtcSession`] (the server / answer side) with a minimal str0m

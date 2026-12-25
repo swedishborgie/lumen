@@ -18,7 +18,24 @@ unused = "warn"
 
 [workspace.lints.clippy]
 # All default lints (clippy::all) are already enabled by default.
-# Promote select pedantic lints that catch real bugs or improve clarity.
+
+# Panic hygiene: library crates must not panic on recoverable conditions —
+# return errors and let callers decide. Policy:
+#   * `.unwrap()` is banned in the six core library crates (deny). The binary
+#     crate (`lumen`) is exempt at the workspace level only because its
+#     startup sites are fatal-by-design; prefer `?`/anyhow there too.
+#   * `.expect()` stays allowed workspace-wide but MUST carry a message
+#     stating the invariant, so it remains visible in review.
+# Sites that legitimately panic — mutex poison (a poisoned lock means an
+# earlier thread already failed unrecoverably), infallible static parses,
+# Smithay client data inserted at connect time — use `expect` with a comment
+# or a narrow `#[allow(clippy::unwrap_used)]`.
+# deny: the six core library crates must not use unwrap() at all. The binary
+# crate opts out below (startup paths are fatal-by-design); lumen-e2e-fixture
+# opts out as pure test infrastructure.
+unwrap_used               = "deny"
+expect_used              = "warn"
+
 cast_possible_truncation  = "warn"
 cast_sign_loss            = "warn"
 explicit_iter_loop        = "warn"
@@ -94,8 +111,30 @@ wayland-protocols-misc = { version = "0.3", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 xkbcommon        = "0.9"
 
-[lints]
-workspace = true
+# Mirrors [workspace.lints] but exempts this binary crate from the unwrap ban:
+# its startup sites (CryptoProvider install, SIGTERM handler) are
+# fatal-by-design and run before any recoverable state exists. Runtime code
+# here should still prefer `?`/anyhow.
+[lints.rust]
+unused = "warn"
+
+[lints.clippy]
+# All default lints (clippy::all) are already enabled by default.
+cast_possible_truncation  = "warn"
+cast_sign_loss            = "warn"
+explicit_iter_loop        = "warn"
+filter_map_next           = "warn"
+flat_map_option           = "warn"
+manual_string_new         = "warn"
+needless_pass_by_value    = "warn"
+redundant_closure_for_method_calls = "warn"
+semicolon_if_nothing_returned = "warn"
+module_name_repetitions   = "allow"
+missing_errors_doc        = "allow"
+missing_panics_doc        = "allow"
+must_use_candidate        = "allow"
+unwrap_used               = "allow"
+expect_used              = "allow"
 
 [package.metadata.deb]
 maintainer = "Lumen Contributors"

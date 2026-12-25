@@ -549,6 +549,9 @@ fn try_read_offer(
                 "clipboard_bridge: received {} bytes from inner compositor",
                 text.len()
             );
+            // Mutex poison policy: a poisoned lock means another thread already
+            // panicked while holding it — panicking here adds no new failure mode.
+            #[allow(clippy::unwrap_used)]
             let mut guard = sent_text.lock().unwrap();
             if guard.as_deref() == Some(text.as_str()) {
                 tracing::debug!("clipboard_bridge: dedup — skipping echo from inner compositor");
@@ -859,7 +862,13 @@ fn try_connect_and_run(
                 }
 
                 // Update dedup guard so we don't echo this back.
-                *clipboard_sent_text.lock().unwrap() = Some(text.clone());
+                // Mutex poison policy: a poisoned lock means another thread
+                // already panicked while holding it.
+                {
+                    #[allow(clippy::unwrap_used)]
+                    let mut sent_text = clipboard_sent_text.lock().unwrap();
+                    *sent_text = Some(text.clone());
+                }
 
                 state.active_source_text = Some(text);
                 state.active_source = Some(source);

@@ -22,13 +22,9 @@ use spa::param::ParamType;
 use spa::pod::Pod;
 use spa::utils::Direction;
 
-/// A single frame of raw PCM audio delivered by PipeWire.
-///
-/// Samples are interleaved F32LE at the sample rate and channel count
-/// configured in [`AudioConfig`](crate::AudioConfig).
-pub struct PcmFrame {
-    pub samples: Vec<f32>,
-}
+// `PcmFrame` lives in `crate::types` so test fakes can produce it without
+// pulling in PipeWire. Re-exported here for backward compatibility.
+pub use crate::types::PcmFrame;
 
 /// Control messages sent from the Tokio world to the PipeWire thread.
 #[derive(Debug)]

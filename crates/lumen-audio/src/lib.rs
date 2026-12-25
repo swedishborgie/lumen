@@ -6,7 +6,8 @@
 
 pub mod capture;
 mod pw_sink;
+pub mod source;
 pub mod types;
 
-pub use capture::{AudioCapture, BitrateHandle};
-pub use types::{AudioConfig, OpusPacket};
+pub use capture::{AudioCapture, BitrateHandle, CaptureLoop};
+pub use types::{AudioConfig, OpusPacket, PcmFrame};

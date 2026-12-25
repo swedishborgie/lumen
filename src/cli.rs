@@ -38,6 +38,26 @@ pub enum AuthMode {
     Oauth2,
 }
 
+/// CLI mirror of `lumen_encode::RateControlMode` (the encoder crate does not
+/// depend on clap, so the mapping lives here).
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Default)]
+pub enum RateControlModeCli {
+    /// Variable bitrate — quality-first, less predictable per-frame timing.
+    #[default]
+    Vbr,
+    /// Constant bitrate — more predictable encode timing for low-latency streaming.
+    Cbr,
+}
+
+impl From<RateControlModeCli> for lumen_encode::RateControlMode {
+    fn from(mode: RateControlModeCli) -> Self {
+        match mode {
+            RateControlModeCli::Vbr => lumen_encode::RateControlMode::Vbr,
+            RateControlModeCli::Cbr => lumen_encode::RateControlMode::Cbr,
+        }
+    }
+}
+
 /// Named desktop environment preset.
 ///
 /// Each preset provides a default launch command and the environment variables
@@ -127,6 +147,10 @@ pub struct Args {
     /// Peak bitrate cap in kbps for VBR encoding. Defaults to 2× `--video-bitrate-kbps`.
     #[arg(long, env = "LUMEN_MAX_BITRATE_KBPS")]
     pub max_bitrate_kbps: Option<u32>,
+    /// Hardware rate-control mode. `cbr` gives more predictable per-frame encode
+    /// timing for interactive low-latency streaming; `vbr` is quality-first.
+    #[arg(long, env = "LUMEN_RATE_CONTROL_MODE", value_enum, default_value_t = RateControlModeCli::Vbr)]
+    pub rate_control_mode: RateControlModeCli,
     #[arg(long, env = "LUMEN_AUDIO_BITRATE_BPS", default_value_t = 128_000)]
     pub audio_bitrate_bps: i32,
     #[arg(long, env = "LUMEN_DRI_NODE")]
@@ -198,6 +222,13 @@ pub struct Args {
     /// Intended for use behind a reverse proxy that injects the header.
     #[arg(long, env = "LUMEN_AUTH_BEARER_TOKEN", hide_env_values = true)]
     pub auth_bearer_token: Option<String>,
+    /// Optional preshared API bearer token accepted *in addition to* the
+    /// configured primary auth method (any of `none`/`basic`/`bearer`/`oauth2`).
+    /// A request carrying `Authorization: Bearer <token>` matching this value is
+    /// admitted without going through the primary auth. Useful for programmatic
+    /// API access and automated clients.
+    #[arg(long, env = "LUMEN_AUTH_API_TOKEN", hide_env_values = true)]
+    pub auth_api_token: Option<String>,
 
     /// [oauth2] OIDC issuer URL.  The discovery document is fetched from
     /// `{issuer_url}/.well-known/openid-configuration`.

@@ -208,6 +208,10 @@ fn run_encoder_loop(
     let mut encoder_width = encoder_config.width;
     let mut encoder_height = encoder_config.height;
     let mut frame_interval = std::time::Duration::from_secs_f64(1.0 / encoder_config.fps);
+    // Latency histograms for the metrics stream (B). Allocated once; the watch
+    // channel clones share the same Arc, so draining is consistent.
+    let encode_hist = Arc::new(lumen_web::metrics::LatencyHistogram::default());
+    let capture_hist = Arc::new(lumen_web::metrics::LatencyHistogram::default());
     loop {
         // Check for a pending resize before blocking on the next frame.
         match enc_resize_rx.try_recv() {
@@ -253,6 +257,31 @@ fn run_encoder_loop(
                 Err(e) => tracing::error!("Encoder reinit failed: {e:#}"),
             }
             keyframe_flag.store(true, Ordering::Relaxed);
+
+            // Reinitializing the encoder takes tens to hundreds of ms while the
+            // compositor keeps producing frames into the broadcast channel. Those
+            // queued frames are already stale by the time encoding resumes, and
+            // because steady-state production ≈ consumption the backlog would
+            // otherwise never drain — pinning capture-to-encode latency high for
+            // the rest of the session (observed ~35–104 ms after an fps/codec
+            // change vs ~0.5 ms with no reinit). Drop everything queued so the
+            // encoder snaps back to the freshest frame instead of replaying the
+            // past. Bounded so a pathological sender can't spin here forever.
+            let mut drained: u64 = 0;
+            while drained < 64 {
+                match frame_rx.try_recv() {
+                    Ok(_) => drained += 1,
+                    Err(broadcast::error::TryRecvError::Empty) => break,
+                    Err(broadcast::error::TryRecvError::Lagged(n)) => {
+                        dropped_count += n;
+                        drained = drained.saturating_add(n);
+                    }
+                    Err(broadcast::error::TryRecvError::Closed) => break,
+                }
+            }
+            if drained > 0 {
+                tracing::debug!(drained, "Dropped stale frames queued during encoder reinit");
+            }
         }
 
         let frame = match frame_rx.blocking_recv() {
@@ -288,6 +317,7 @@ fn run_encoder_loop(
         // This indicates the compositor or encoder pipeline is stalling — on a
         // discrete GPU this is often caused by GPU fence contention on the DMA-BUF.
         let capture_latency = frame.captured_at.elapsed();
+        capture_hist.record(u64::try_from(capture_latency.as_micros()).unwrap_or(u64::MAX));
         if capture_latency > frame_interval * 2 {
             tracing::warn!(
                     ms = capture_latency.as_millis(),
@@ -329,13 +359,34 @@ fn run_encoder_loop(
         if keyframe_flag.swap(false, Ordering::Relaxed) {
             encoder.request_keyframe();
         }
+        // Trace: offset from the frame's capture instant to encoder start
+        // (covers the broadcast hop + any scheduling delay). `trace_seq == 0`
+        // means tracing is off; both calls are then cheap no-ops.
         let encode_start = std::time::Instant::now();
+        let trace_seq = frame.trace_seq;
+        let traced = trace_seq != 0;
+        if traced {
+            let trace_offset_us =
+                u64::try_from(encode_start.duration_since(frame.captured_at).as_micros())
+                    .unwrap_or(u64::MAX);
+            lumen_compositor::trace::registry()
+                .record_encode_start(frame.trace_seq, trace_offset_us);
+        }
         match encoder.encode(frame) {
             Ok(Some(ef)) => {
                 // Durations are saturating-capped at u64::MAX rather than
                 // truncating; realistic values are far below the cap anyway.
                 let encode_time_us =
                     u64::try_from(encode_start.elapsed().as_micros()).unwrap_or(u64::MAX);
+                encode_hist.record(encode_time_us);
+                if traced {
+                    lumen_compositor::trace::registry().record_encode(
+                        trace_seq,
+                        encode_time_us,
+                        ef.data.len(),
+                        ef.is_keyframe,
+                    );
+                }
                 encoded_count += 1;
                 if let Some(ref tx) = metrics_tx {
                     let now_ms = u64::try_from(
@@ -356,6 +407,14 @@ fn run_encoder_loop(
                         dropped_frames: dropped_count,
                         width: encoder_width,
                         height: encoder_height,
+                        // Percentiles are drained and filled in by the web
+                        // layer's 1 Hz metrics ticker; this producer only owns
+                        // the accumulators.
+                        encode_p50_us: 0,
+                        capture_p50_us: 0,
+                        capture_p95_us: 0,
+                        encode_hist: Some(encode_hist.clone()),
+                        capture_hist: Some(capture_hist.clone()),
                     });
                 }
                 let _ = encoded_tx.send(Arc::new(ef));
@@ -1124,6 +1183,7 @@ mod encoder_loop_tests {
                 is_keyframe,
                 codec: VideoCodec::H264,
                 captured_at: frame.captured_at,
+                trace_seq: frame.trace_seq,
             }))
         }
 
@@ -1191,6 +1251,7 @@ mod encoder_loop_tests {
             height: h,
             pts_ms: pts,
             captured_at: std::time::Instant::now(),
+            trace_seq: 0,
         }
     }
 
@@ -1203,6 +1264,7 @@ mod encoder_loop_tests {
             max_bitrate_kbps: 1024,
             render_node: Some(PathBuf::from("")),
             codec: VideoCodec::H264,
+            ..Default::default()
         }
     }
 

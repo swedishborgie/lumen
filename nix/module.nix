@@ -129,6 +129,19 @@ in
         NixOS Qt environment, `none` launches nothing.
       '';
     };
+    authApiToken = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = ''
+        Optional preshared API bearer token (`LUMEN_AUTH_API_TOKEN`) accepted
+        *in addition to* {option}`services.lumen.auth`. When set, a request
+        carrying `Authorization: Bearer <token>` matching this value is admitted
+        without going through the primary auth method. Useful for programmatic
+        API access and automated/headless clients. Prefer supplying this via
+        {option}`services.lumen.environmentFile` (a sops secret) rather than
+        inline, so the token is not stored in the Nix store.
+      '';
+    };
 
     launch = mkOption {
       type = types.nullOr types.str;
@@ -301,6 +314,7 @@ in
           // optionalAttrs (cfg.tlsCertPath != null) { LUMEN_TLS_CERT = cfg.tlsCertPath; }
           // optionalAttrs (cfg.tlsKeyPath != null) { LUMEN_TLS_KEY = cfg.tlsKeyPath; }
           // optionalAttrs (cfg.auth == "basic") { LUMEN_AUTH_PAM_SERVICE = "lumen"; }
+          // optionalAttrs (cfg.authApiToken != null) { LUMEN_AUTH_API_TOKEN = cfg.authApiToken; }
           // optionalAttrs (cfg.runtimeDir != null) { XDG_RUNTIME_DIR = cfg.runtimeDir; }
           // desktopEnv
           // cfg.environment;

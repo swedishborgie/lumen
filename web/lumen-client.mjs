@@ -118,6 +118,12 @@ export function summarizeStats(reports) {
     nackCount: null, pliCount: null,
     totalDecodeTime: null, totalInterFrameDelay: null,
     framesPerSecond: null, keyFramesDecoded: null,
+    // Jitter-buffer / end-to-end pipeline fields (Chromium exposes these;
+    // Firefox does not — they stay null there).
+    jitterBufferDelay: null, jitterBufferEmittedCount: null,
+    totalFramesDelay: null, sumOfSquaredFrameDelay: null,
+    frameDuration: null, totalAssemblyTime: null,
+    totalDecodeTimeWithOutFrags: null, qpSum: null,
   };
   const visit = (r) => {
     if (r.type === 'inbound-rtp' && r.kind === 'video') {
@@ -135,6 +141,14 @@ export function summarizeStats(reports) {
       snap.totalInterFrameDelay  = r.totalInterFrameDelay    ?? null;
       snap.framesPerSecond       = r.framesPerSecond         ?? null;
       snap.keyFramesDecoded      = r.keyFramesDecoded        ?? null;
+      snap.jitterBufferDelay     = r.jitterBufferDelay       ?? null;
+      snap.jitterBufferEmittedCount = r.jitterBufferEmittedCount ?? null;
+      snap.totalFramesDelay      = r.totalFramesDelay        ?? null;
+      snap.sumOfSquaredFrameDelay = r.sumOfSquaredFrameDelay ?? null;
+      snap.frameDuration         = r.frameDuration           ?? null;
+      snap.totalAssemblyTime     = r.totalAssemblyTime       ?? null;
+      snap.totalDecodeTimeWithOutFrags = r.totalDecodeTimeWithOutFrags ?? null;
+      snap.qpSum                 = r.qpSum                   ?? null;
     }
     if (r.type === 'remote-inbound-rtp' && r.kind === 'video') {
       snap.rtt = r.roundTripTime ?? null;

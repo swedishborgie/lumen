@@ -20,10 +20,10 @@ pub use codec::VideoCodec;
 #[cfg(feature = "nvenc")]
 pub use encoder::{
     create_encoder, probe_nvenc, probe_supported_vaapi_codecs, probe_vaapi, EncodedFrame,
-    EncoderConfig, VideoEncoder,
+    EncoderConfig, RateControlMode, VideoEncoder,
 };
 #[cfg(not(feature = "nvenc"))]
 pub use encoder::{
     create_encoder, probe_supported_vaapi_codecs, probe_vaapi, EncodedFrame, EncoderConfig,
-    VideoEncoder,
+    RateControlMode, VideoEncoder,
 };

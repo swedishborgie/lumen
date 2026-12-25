@@ -10,6 +10,7 @@ pub mod handlers;
 pub mod input;
 pub mod render;
 pub mod state;
+pub mod trace;
 pub mod types;
 
 pub use compositor::{Compositor, InputSender};

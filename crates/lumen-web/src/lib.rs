@@ -8,6 +8,7 @@ pub mod assets;
 pub mod auth;
 mod desktop_access;
 pub mod metrics;
+pub mod profile;
 pub mod server;
 pub mod signaling;
 pub mod types;

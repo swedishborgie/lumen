@@ -18,6 +18,10 @@ pub struct EncoderConfig {
     /// Peak bitrate cap in kbps (VBR mode). Must be ≥ `bitrate_kbps`.
     /// Defaults to `bitrate_kbps * 2`.
     pub max_bitrate_kbps: u32,
+    /// Rate-control mode passed to the hardware encoder via FFmpeg's
+    /// `rc_mode` option. For interactive low-latency streaming, CBR gives more
+    /// predictable per-frame timing than VBR; VBR is the historical default.
+    pub rate_control_mode: RateControlMode,
     /// VA-API DRM render node. `None` triggers auto-detection.
     /// Use `Some(PathBuf::from(""))` to force software encoding.
     pub render_node: Option<PathBuf>,
@@ -44,8 +48,30 @@ impl Default for EncoderConfig {
             max_bitrate_kbps: 8000,
             render_node: None,
             codec: VideoCodec::H264,
+            rate_control_mode: RateControlMode::Vbr,
             #[cfg(feature = "nvenc")]
             cuda_device: Some("0".to_string()),
+        }
+    }
+}
+
+/// Hardware rate-control mode for the video encoder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RateControlMode {
+    /// Variable bitrate — historical default; quality-first, less predictable timing.
+    #[default]
+    Vbr,
+    /// Constant bitrate — more predictable per-frame encode timing, preferred
+    /// for interactive low-latency streaming.
+    Cbr,
+}
+
+impl RateControlMode {
+    /// The FFmpeg `rc_mode` dictionary value for this mode.
+    pub fn as_ffmpeg_str(self) -> &'static str {
+        match self {
+            RateControlMode::Vbr => "VBR",
+            RateControlMode::Cbr => "CBR",
         }
     }
 }
@@ -70,6 +96,10 @@ pub struct EncodedFrame {
     /// would shift the video NTP↔RTP mapping by the encoder's pipeline latency,
     /// causing the browser to desync audio behind video by that amount.
     pub captured_at: Instant,
+    /// Trace sequence number carried from the originating [`CapturedFrame`];
+    /// `0` when frame tracing is disabled. Used to correlate the RTP push with
+    /// the compositor-side trace record.
+    pub trace_seq: u64,
 }
 
 /// Abstraction over hardware and software video encoders.

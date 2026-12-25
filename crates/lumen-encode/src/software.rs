@@ -177,6 +177,7 @@ impl VideoEncoder for SoftwareEncoder {
             is_keyframe,
             codec: crate::codec::VideoCodec::H264,
             captured_at: frame.captured_at,
+            trace_seq: frame.trace_seq,
         }))
     }
 
@@ -253,6 +254,7 @@ mod tests {
             height: 64,
             pts_ms,
             captured_at: std::time::Instant::now(),
+            trace_seq: 0,
         };
         let encode = |pts_ms, encoder: &mut SoftwareEncoder| {
             encoder

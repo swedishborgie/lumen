@@ -167,6 +167,10 @@ pub async fn auth_middleware(
     if request.uri().path() == "/auth/callback" {
         return next.run(request).await;
     }
+    // Admit requests already authenticated via the API bearer token.
+    if super::bearer::is_api_authenticated(&request) {
+        return next.run(request).await;
+    }
 
     // Check existing session cookie.
     if let Some(token) = session_token(request.headers()) {

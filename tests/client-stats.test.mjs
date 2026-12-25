@@ -33,6 +33,32 @@ test('inbound-rtp video report populates decode counters and jitter', () => {
   assert.equal(snap.keyFramesDecoded, 2);
 });
 
+test('jitter-buffer and frame-delay fields are captured when present', () => {
+  const snap = summarizeStats([
+    { type: 'inbound-rtp', kind: 'video', framesDecoded: 60, jitterBufferDelay: 0.9,
+      jitterBufferEmittedCount: 60, totalFramesDelay: 1.2, sumOfSquaredFrameDelay: 0.05,
+      frameDuration: 0.033, totalAssemblyTime: 0.1, totalDecodeTimeWithOutFrags: 0.4,
+      qpSum: 1200 },
+  ]);
+  assert.equal(snap.jitterBufferDelay, 0.9);
+  assert.equal(snap.jitterBufferEmittedCount, 60);
+  assert.equal(snap.totalFramesDelay, 1.2);
+  assert.equal(snap.sumOfSquaredFrameDelay, 0.05);
+  assert.equal(snap.frameDuration, 0.033);
+  assert.equal(snap.totalAssemblyTime, 0.1);
+  assert.equal(snap.totalDecodeTimeWithOutFrags, 0.4);
+  assert.equal(snap.qpSum, 1200);
+});
+
+test('jitter-buffer fields stay null when the browser omits them', () => {
+  const snap = summarizeStats([
+    { type: 'inbound-rtp', kind: 'video', framesDecoded: 10 },
+  ]);
+  assert.equal(snap.jitterBufferDelay, null);
+  assert.equal(snap.totalFramesDelay, null);
+  assert.equal(snap.qpSum, null);
+});
+
 test('remote-inbound-rtp supplies RTT; audio reports are ignored', () => {
   const snap = summarizeStats([
     { type: 'remote-inbound-rtp', kind: 'video', roundTripTime: 0.012 },

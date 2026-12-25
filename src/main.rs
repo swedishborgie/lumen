@@ -39,6 +39,10 @@ async fn main() -> Result<()> {
     let mirror = args.output.is_some();
     logging::init(&args)?;
 
+    // Start the frame-trace drainer when LUMEN_PROFILE=1. Inert otherwise:
+    // `start_drainer` returns immediately and the registry never allocates.
+    lumen_compositor::trace::registry().start_drainer();
+
     tracing::info!(?args.bind_addr, "Starting lumen");
 
     let auth = cli::build_auth_config(&args)?;
@@ -152,6 +156,7 @@ async fn main() -> Result<()> {
         fps: args.fps,
         bitrate_kbps: args.video_bitrate_kbps,
         max_bitrate_kbps: args.max_bitrate_kbps.unwrap_or(args.video_bitrate_kbps * 2),
+        rate_control_mode: args.rate_control_mode.into(),
         render_node: effective_dri_node.clone(),
         #[cfg(feature = "nvenc")]
         cuda_device: if mirror {
@@ -329,6 +334,7 @@ async fn main() -> Result<()> {
         last_clipboard_json: desktop.clipboard,
         resize_tx,
         auth,
+        api_token: args.auth_api_token,
         ice_servers: turn_setup.ice_servers,
         ice_relay_only: args.ssh,
         desktop_access,

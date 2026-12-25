@@ -123,12 +123,14 @@ pub struct VaapiEncoder {
     /// and no reordering occurs, the queue is strictly FIFO. This lets
     /// `push_video` pass the original capture `Instant` — not `Instant::now()`
     /// — to `writer.write()`, which is critical for correct RTCP SR timestamps.
-    pending_captured_at: VecDeque<Instant>,
+    /// FIFO of (capture instant, trace_seq) pairs for in-flight frames.
+    pending_captured_at: VecDeque<(Instant, u64)>,
 
     // Stored for use during resize reinitialization.
     fps: f64,
     bitrate_kbps: u32,
     max_bitrate_kbps: u32,
+    rate_control_mode: crate::encoder::RateControlMode,
     codec: crate::codec::VideoCodec,
 }
 
@@ -306,7 +308,9 @@ impl VaapiEncoder {
                 }
                 crate::codec::VideoCodec::Vp9 | crate::codec::VideoCodec::Av1 => {}
             }
-            av_dict_set(&mut opts, c"rc_mode".as_ptr(), c"VBR".as_ptr(), 0);
+            let rc_mode = CString::new(config.rate_control_mode.as_ffmpeg_str())
+                .context("invalid rate-control mode")?;
+            av_dict_set(&mut opts, c"rc_mode".as_ptr(), rc_mode.as_ptr(), 0);
             // Limit the encoder's internal async pipeline to 1 frame. The default
             // depth (typically 2–4) causes the encoder to buffer several frames
             // before producing output, which shifts the NTP↔RTP correlation in
@@ -395,6 +399,7 @@ impl VaapiEncoder {
                 fps: config.fps,
                 bitrate_kbps: config.bitrate_kbps,
                 max_bitrate_kbps: config.max_bitrate_kbps,
+                rate_control_mode: config.rate_control_mode,
                 codec: config.codec,
             })
         }
@@ -520,7 +525,12 @@ impl VaapiEncoder {
             self.force_keyframe = false;
         }
 
-        self.send_and_receive(&mut nv12_frame, frame.pts_ms, frame.captured_at)
+        self.send_and_receive(
+            &mut nv12_frame,
+            frame.pts_ms,
+            frame.captured_at,
+            frame.trace_seq,
+        )
     }
 
     /// Submit a hardware frame to the encoder and drain one packet.
@@ -529,6 +539,7 @@ impl VaapiEncoder {
         hw_frame: &mut AvFramePtr,
         fallback_pts_ms: u64,
         captured_at: Instant,
+        trace_seq: u64,
     ) -> Result<Option<EncodedFrame>> {
         let ret = avcodec_send_frame(self.codec_ctx, hw_frame.as_mut());
         if ret < 0 && ret != AVERROR(EAGAIN) {
@@ -547,7 +558,7 @@ impl VaapiEncoder {
         }
         // Record capture instant so we can attach it to the output packet,
         // regardless of how many frames the encoder holds internally.
-        self.pending_captured_at.push_back(captured_at);
+        self.pending_captured_at.push_back((captured_at, trace_seq));
 
         let mut pkt = AvPacketPtr::alloc()?;
         let ret = avcodec_receive_packet(self.codec_ctx, pkt.as_mut());
@@ -578,7 +589,10 @@ impl VaapiEncoder {
             fallback_pts_ms
         };
         // Pop the oldest pending capture instant (FIFO; no B-frames so order is preserved).
-        let frame_captured_at = self.pending_captured_at.pop_front().unwrap_or(captured_at);
+        let (frame_captured_at, frame_trace_seq) = self
+            .pending_captured_at
+            .pop_front()
+            .unwrap_or((captured_at, trace_seq));
         self.frame_index += 1;
 
         Ok(Some(EncodedFrame {
@@ -587,6 +601,7 @@ impl VaapiEncoder {
             is_keyframe,
             codec: self.codec,
             captured_at: frame_captured_at,
+            trace_seq: frame_trace_seq,
         }))
     }
 }
@@ -758,7 +773,9 @@ impl VideoEncoder for VaapiEncoder {
                 }
                 crate::codec::VideoCodec::Vp9 | crate::codec::VideoCodec::Av1 => {}
             }
-            av_dict_set(&mut opts, c"rc_mode".as_ptr(), c"VBR".as_ptr(), 0);
+            let rc_mode = CString::new(self.rate_control_mode.as_ffmpeg_str())
+                .context("invalid rate-control mode")?;
+            av_dict_set(&mut opts, c"rc_mode".as_ptr(), rc_mode.as_ptr(), 0);
             av_dict_set(&mut opts, c"async_depth".as_ptr(), c"1".as_ptr(), 0);
             let ret = avcodec_open2(codec_ctx, codec, &mut opts);
             if !opts.is_null() {

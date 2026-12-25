@@ -356,6 +356,7 @@ async fn session_accepts_video_push_after_loopback_connect() {
                 is_keyframe: true,
                 codec: VideoCodec::H264,
                 captured_at: Instant::now(),
+                trace_seq: 0,
             };
             let _ = push_tx.try_send(frame);
         }

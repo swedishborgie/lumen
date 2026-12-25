@@ -24,6 +24,7 @@ These are not style suggestions — CI fails without them:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets   # must be warning-free
 cargo test                              # unit + wiring tests
+npm ci && npm run lint                 # browser-client ESLint (needs Node 22+)
 node --test 'tests/*.test.mjs'          # browser-client tests (needs Node 22+)
 ```
 
@@ -89,6 +90,11 @@ Data-channel messages are JSON (schema in
 [lumen-webrtc docs](./dev-docs/components/lumen-webrtc.md#data-channel-messages)).
 Keyboard input uses Linux evdev scancodes via `KEY_MAP`; extend that table for
 new keys and keep it consistent with the compositor's +8 → XKB conversion.
+
+The repo-root `package.json` exists only for dev tooling (ESLint); nothing in
+`web/` imports from it at runtime, and the served client has no dependencies.
+Run `npm ci && npm run lint` before pushing browser-client changes — CI lints
+`web/` and `tests/` with the flat config in `eslint.config.mjs`.
 
 ## Testing expectations
 

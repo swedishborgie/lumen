@@ -204,6 +204,7 @@ CI fails on any of these, so run them before pushing:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets   # unwrap() is denied in library crates
 cargo deny check                        # supply chain (optional locally)
+npm ci && npm run lint                 # browser client (web/ + tests/), ESLint 9
 ```
 
 ### End-to-end tests (container mode)

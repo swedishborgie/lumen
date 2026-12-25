@@ -5,3 +5,6 @@ secret.env
 /target
 *.profraw
 .idea/
+
+# Node tooling (lint only — web/ itself ships without node_modules)
+/node_modules/

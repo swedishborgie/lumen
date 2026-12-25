@@ -137,9 +137,14 @@ cargo build --release        # full build
 cargo check                  # fast type-check only
 cargo test                   # run tests
 RUST_LOG=lumen=debug cargo run --release   # run with debug logging
+npm ci && npm run lint      # browser-client ESLint (web/ + tests/)
+node --test 'tests/*.test.mjs'   # browser-client tests
 ```
 
 Prerequisites: `libx264`, `libva`, `libdrm`, `libopus`, `libwayland-dev`, PipeWire.
+Node.js 22+ is needed only for the two browser-client commands; the root
+`package.json` holds dev-only lint tooling (ESLint 9) — `web/` itself ships
+with no dependencies and no build step.
 
 ---
 

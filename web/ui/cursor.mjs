@@ -6,8 +6,6 @@
  * updates via moveTo().
  */
 
-import { compositorToDisplayCoords } from './coords.mjs';
-
 export class CursorManager {
   #canvas;
   #videoEl;

@@ -117,6 +117,13 @@ jobs:
         with:
           node-version: 22
 
+      # Lint first: cheap, and catches mistakes the hand-rolled tests miss.
+      - name: Install lint tooling
+        run: npm ci
+
+      - name: Lint browser client
+        run: npm run lint
+
       # Glob, not the bare directory: `node --test tests/` resolves "tests"
       # as a module entry point and fails with MODULE_NOT_FOUND.
       - name: Run web tests

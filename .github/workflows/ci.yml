@@ -105,12 +105,11 @@ jobs:
   web:
     name: Web Tests
     runs-on: ubuntu-latest
-    # Runs on PRs (gates browser-client edits) and on main pushes that did not
-    # touch Rust, so Codecov keeps a fresh `js` coverage report for the default
-    # branch. Main pushes that include Rust changes skip this job — the heavy
-    # unit/e2e jobs cover those and re-running web tests adds no signal.
-    if: github.event_name == 'pull_request' || needs.changes.outputs.rust != 'true'
-    needs: changes
+    # Always runs on PRs (cheap gate for browser-client edits) and on every
+    # main push, so Codecov gets a fresh `js` report after each merge. The job
+    # is ~20s; even Rust-touching merges that also bump web deps are cheap to
+    # re-test here.
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     steps:
       - name: Checkout
         uses: actions/checkout@v7

@@ -33,8 +33,9 @@ const GLOBAL_NAMES = [
   'window', 'document', 'location', 'history',
   'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLButtonElement',
   'Event', 'CustomEvent', 'KeyboardEvent', 'PointerEvent', 'MouseEvent', 'TouchEvent',
+  'WheelEvent', 'FocusEvent', 'InputEvent',
   'localStorage', 'sessionStorage', 'requestAnimationFrame', 'cancelAnimationFrame',
-  'getComputedStyle', 'matchMedia', 'navigator',
+  'getComputedStyle', 'matchMedia', 'navigator', 'devicePixelRatio',
 ];
 
 /**
@@ -66,12 +67,16 @@ export function withDom(t) {
     PointerEvent: win.PointerEvent,
     MouseEvent: win.MouseEvent,
     TouchEvent: win.TouchEvent,
+    WheelEvent: win.WheelEvent,
+    FocusEvent: win.FocusEvent,
+    InputEvent: win.InputEvent,
     localStorage: win.localStorage,
     sessionStorage: win.sessionStorage,
     requestAnimationFrame: win.requestAnimationFrame.bind(win),
     cancelAnimationFrame: win.cancelAnimationFrame.bind(win),
     getComputedStyle: win.getComputedStyle.bind(win),
     matchMedia: win.matchMedia.bind(win),
+    devicePixelRatio: win.devicePixelRatio,
   });
 
   // `navigator` is a getter-only property on Node's globalThis; redefine it.

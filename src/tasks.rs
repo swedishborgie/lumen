@@ -1182,37 +1182,6 @@ mod encoder_loop_tests {
 
     // ── Harness ────────────────────────────────────────────────────────────
 
-    /// Block on a broadcast receiver with a timeout, outside of any async
-    /// context. Runs a current-thread tokio runtime so `tokio::time::timeout`
-    /// works; returns `None` on timeout or channel close.
-    fn block_on_recv(
-        mut rx: broadcast::Receiver<Arc<EncodedFrame>>,
-        timeout: std::time::Duration,
-    ) -> Option<Arc<EncodedFrame>> {
-        // enable_time is required: these tests run inside a tokio worker
-        // thread, and a nested runtime inherits the ambient context with
-        // timers disabled unless explicitly enabled.
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .expect("build current-thread runtime");
-        runtime.block_on(async {
-            let deadline = tokio::time::Instant::now() + timeout;
-            loop {
-                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                if remaining.is_zero() {
-                    return None;
-                }
-                match tokio::time::timeout(remaining, rx.recv()).await {
-                    Ok(Ok(f)) => return Some(f),
-                    Ok(Err(broadcast::error::RecvError::Closed)) => return None,
-                    Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
-                    Err(_) => return None, // tokio timeout elapsed
-                }
-            }
-        })
-    }
-
     fn frame(w: u32, h: u32, pts: u64) -> CapturedFrame {
         CapturedFrame {
             rgba_buffer: Some(Bytes::from(vec![0u8; (w as usize) * (h as usize) * 4])),
@@ -1246,9 +1215,13 @@ mod encoder_loop_tests {
     /// drops this struct.
     struct LoopRunner {
         join: Option<std::thread::JoinHandle<()>>,
-        /// Sender side of the encoded broadcast, kept so `recv_encoded` can
-        /// create fresh subscriptions on demand.
-        encoded_tx: broadcast::Sender<Arc<EncodedFrame>>,
+        /// Persistent subscription to the encoded broadcast, created at spawn
+        /// time (before any frame is sent) so frames emitted between
+        /// `send_frame` and `recv_encoded` are not missed. Wrapped in a mutex
+        /// because `broadcast::Receiver` is neither `Clone` nor movable into a
+        /// worker thread while the runner keeps it; only one test drives a
+        /// given runner at a time, so contention is irrelevant.
+        encoded_rx: std::sync::Mutex<Option<broadcast::Receiver<Arc<EncodedFrame>>>>,
         /// Optional metrics watcher, present when `with_metrics` was used.
         metrics_rx: Option<tokio::sync::watch::Receiver<lumen_web::metrics::EncoderMetrics>>,
         keyframe_flag: Arc<AtomicBool>,
@@ -1296,27 +1269,43 @@ mod encoder_loop_tests {
             self.peer_count.store(n, Ordering::Relaxed);
         }
 
-        /// Receive one encoded frame, blocking up to `timeout`.
+        /// Receive the next encoded frame, blocking up to `timeout`.
         ///
-        /// `tokio::sync::broadcast::Receiver` has no synchronous timeout
-        /// API, so this spawns a short-lived worker thread that owns a
-        /// dedicated subscription and waits with `tokio::time::timeout`,
-        /// handing the result back over a std mpsc channel. The runner's own
-        /// `encoded_rx` subscription is untouched.
+        /// Uses the runner's persistent subscription (created at spawn time,
+        /// before any frame is sent) so frames broadcast between `send_frame`
+        /// and this call are not missed. The receiver is held behind a mutex
+        /// and polled in-place with a deadline; because `broadcast::Receiver`
+        /// cannot be moved into a worker thread while the runner retains it,
+        /// we drive the timeout loop directly here. Only one test drives a
+        /// given runner at a time, so the lock is never contended.
         fn recv_encoded(&mut self, timeout: std::time::Duration) -> Option<Arc<EncodedFrame>> {
-            // A fresh subscription so the worker thread owns its receiver;
-            // frames sent before this call are not seen, which matches how
-            // tests are written (send, then recv).
-            let rx = self.encoded_tx.subscribe();
-            let (tx, std_rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let result = block_on_recv(rx, timeout);
-                let _ = tx.send(result);
-            });
-            std_rx
-                .recv_timeout(timeout + std::time::Duration::from_millis(100))
-                .ok()
-                .flatten()
+            let mut guard = self
+                .encoded_rx
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let rx = guard.as_mut()?;
+            // enable_time is required: these tests run inside a tokio worker
+            // thread, and a nested runtime inherits the ambient context with
+            // timers disabled unless explicitly enabled.
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .expect("build current-thread runtime");
+            runtime.block_on(async {
+                let deadline = tokio::time::Instant::now() + timeout;
+                loop {
+                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if remaining.is_zero() {
+                        return None;
+                    }
+                    match tokio::time::timeout(remaining, rx.recv()).await {
+                        Ok(Ok(f)) => return Some(f),
+                        Ok(Err(broadcast::error::RecvError::Closed)) => return None,
+                        Ok(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+                        Err(_) => return None, // tokio timeout elapsed
+                    }
+                }
+            })
         }
 
         /// Receive the latest metrics snapshot, if the runner was built with
@@ -1366,10 +1355,10 @@ mod encoder_loop_tests {
 
         // Frame broadcast: the runner holds the sender; the loop subscribes.
         let (frame_tx, frame_rx) = broadcast::channel::<CapturedFrame>(256);
-        // Encoded broadcast: the runner keeps a sender clone for fresh
-        // subscriptions in recv_encoded; this initial receiver is kept alive
-        // (not dropped) so the channel never reports "no receivers".
-        let (encoded_tx_for_loop, _encoded_rx_keepalive) =
+        // Encoded broadcast: the runner owns a persistent receiver created
+        // here (before any frame is sent) so recv_encoded never misses a frame
+        // that was broadcast between send_frame and recv_encoded.
+        let (encoded_tx_for_loop, encoded_rx_persistent) =
             broadcast::channel::<Arc<EncodedFrame>>(256);
         // Resize channel: runner holds the sender, loop gets the receiver.
         let (resize_tx, resize_rx) = std::sync::mpsc::channel::<(u32, u32)>();
@@ -1390,9 +1379,6 @@ mod encoder_loop_tests {
         // Keep clones on the runner so tests can toggle these after spawn.
         let keyframe_flag_runner = keyframe_flag.clone();
         let peer_count_runner = peer_count.clone();
-        // Keep a sender clone on the runner so recv_encoded can subscribe.
-        let encoded_tx_for_runner = encoded_tx_for_loop.clone();
-
         let join = std::thread::spawn(move || {
             run_encoder_loop(
                 config,
@@ -1418,7 +1404,7 @@ mod encoder_loop_tests {
 
         LoopRunner {
             join: Some(join),
-            encoded_tx: encoded_tx_for_runner,
+            encoded_rx: std::sync::Mutex::new(Some(encoded_rx_persistent)),
             metrics_rx,
             keyframe_flag: keyframe_flag_runner,
             peer_count: peer_count_runner,

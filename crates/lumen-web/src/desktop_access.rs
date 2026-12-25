@@ -127,4 +127,54 @@ mod tests {
             assert!(invalid.parse::<BrowserOrigin>().is_err(), "{invalid}");
         }
     }
+
+    #[test]
+    fn ssh_loopback_matches_origin_against_host_header() -> Result<(), &'static str> {
+        let policy = DesktopAccess::SshLoopback;
+        let mut headers = HeaderMap::new();
+
+        // No Origin header at all → denied.
+        assert!(!policy.allows(&headers, false));
+
+        // Host present, origin matches the forwarded host under plain HTTP.
+        headers.insert(header::HOST, "127.0.0.1:59001".parse().unwrap());
+        headers.insert(header::ORIGIN, "http://127.0.0.1:59001".parse().unwrap());
+        assert!(policy.allows(&headers, false));
+
+        // Same headers but the backend is behind native TLS: the origin must
+        // now be https, so the http origin is rejected.
+        assert!(!policy.allows(&headers, true));
+        headers.insert(header::ORIGIN, "https://127.0.0.1:59001".parse().unwrap());
+        assert!(policy.allows(&headers, true));
+
+        // A non-loopback Host is never allowed under SshLoopback.
+        headers.insert(header::HOST, "10.0.0.5:8080".parse().unwrap());
+        headers.insert(header::ORIGIN, "http://10.0.0.5:8080".parse().unwrap());
+        assert!(!policy.allows(&headers, false));
+
+        // Missing Host header → denied even with a matching-looking origin.
+        headers.remove(header::HOST);
+        headers.insert(header::ORIGIN, "http://127.0.0.1:59001".parse().unwrap());
+        assert!(!policy.allows(&headers, false));
+        Ok(())
+    }
+
+    #[test]
+    fn browser_origin_classifies_scheme_and_loopback() -> Result<(), &'static str> {
+        let https = "https://desktop.example".parse::<BrowserOrigin>()?;
+        assert!(https.is_https());
+        assert!(!https.is_loopback());
+
+        let http_local = "http://localhost:3000".parse::<BrowserOrigin>()?;
+        assert!(!http_local.is_https());
+        assert!(http_local.is_loopback());
+
+        let ip_loopback = "http://127.0.0.1:8080".parse::<BrowserOrigin>()?;
+        assert!(ip_loopback.is_loopback());
+
+        let v6_loopback = "https://[::1]:8443".parse::<BrowserOrigin>()?;
+        assert!(v6_loopback.is_https());
+        assert!(v6_loopback.is_loopback());
+        Ok(())
+    }
 }

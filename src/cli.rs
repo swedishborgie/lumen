@@ -495,4 +495,133 @@ mod tests {
         ));
         Ok(())
     }
+
+    #[test]
+    fn effective_launch_resolves_preset_and_override() {
+        // Neither flag set → no launch.
+        let args = Args::try_parse_from(["lumen"]).unwrap();
+        assert!(args.effective_launch().is_none());
+
+        // Preset only → preset's default command + its env vars.
+        let args = Args::try_parse_from(["lumen", "--desktop", "labwc"]).unwrap();
+        let (cmd, env) = args.effective_launch().expect("preset launch");
+        assert_eq!(cmd, "labwc");
+        assert!(env.is_empty());
+
+        // Preset + explicit --launch → override command, preset env still applied.
+        let args =
+            Args::try_parse_from(["lumen", "--desktop", "kde", "--launch", "custom-session"])
+                .unwrap();
+        let (cmd, env) = args.effective_launch().expect("preset+override launch");
+        assert_eq!(cmd, "custom-session");
+        assert!(env.contains(&("KDE_FULL_SESSION", "true")));
+
+        // --launch only → explicit command, no preset env.
+        let args = Args::try_parse_from(["lumen", "--launch", "sway"]).unwrap();
+        let (cmd, env) = args.effective_launch().expect("launch-only");
+        assert_eq!(cmd, "sway");
+        assert!(env.is_empty());
+    }
+
+    #[test]
+    fn effective_exit_on_compositor_loss_defaults_to_launch_mode() {
+        // No launch → defaults to false (streaming an existing session).
+        let args = Args::try_parse_from(["lumen"]).unwrap();
+        assert!(!args.effective_exit_on_compositor_loss());
+
+        // Launching a nested compositor → defaults to true.
+        let args = Args::try_parse_from(["lumen", "--launch", "labwc"]).unwrap();
+        assert!(args.effective_exit_on_compositor_loss());
+
+        // Explicit flag wins over the default in both directions.
+        let args = Args::try_parse_from([
+            "lumen",
+            "--launch",
+            "labwc",
+            "--exit-on-compositor-loss",
+            "false",
+        ])
+        .unwrap();
+        assert!(!args.effective_exit_on_compositor_loss());
+    }
+
+    #[test]
+    fn build_auth_config_maps_each_mode() -> Result<()> {
+        // none / basic need no extra flags.
+        assert!(matches!(
+            build_auth_config(&Args::try_parse_from(["lumen", "--auth", "none"])?)?,
+            lumen_web::AuthConfig::None
+        ));
+        assert!(matches!(
+            build_auth_config(&Args::try_parse_from(["lumen", "--auth", "basic"])?)?,
+            lumen_web::AuthConfig::Basic
+        ));
+
+        // bearer requires a token.
+        let missing = Args::try_parse_from(["lumen", "--auth", "bearer"])?;
+        assert!(build_auth_config(&missing).is_err());
+        let with_token =
+            Args::try_parse_from(["lumen", "--auth", "bearer", "--auth-bearer-token", "sekret"])?;
+        assert!(matches!(
+            build_auth_config(&with_token)?,
+            lumen_web::AuthConfig::Bearer { token } if token == "sekret"
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn build_auth_config_oauth2_requires_all_flags() -> Result<()> {
+        // Missing every flag → error naming the first required one.
+        let missing = Args::try_parse_from(["lumen", "--auth", "oauth2"])?;
+        let err = build_auth_config(&missing)
+            .err()
+            .map(|e| e.to_string())
+            .expect("oauth2 without flags must fail");
+        assert!(err.contains("issuer-url"), "unexpected error: {err}");
+
+        // Fully populated → all fields carried through.
+        let full = Args::try_parse_from([
+            "lumen",
+            "--auth",
+            "oauth2",
+            "--auth-oauth2-issuer-url",
+            "https://id.example.net",
+            "--auth-oauth2-client-id",
+            "client123",
+            "--auth-oauth2-client-secret",
+            "shhh",
+            "--auth-oauth2-redirect-uri",
+            "https://desktop.example.net/auth/callback",
+            "--auth-oauth2-subject",
+            "user-42",
+        ])?;
+        match build_auth_config(&full)? {
+            lumen_web::AuthConfig::OAuth2 {
+                issuer_url,
+                client_id,
+                expected_subject,
+                ..
+            } => {
+                assert_eq!(issuer_url, "https://id.example.net");
+                assert_eq!(client_id, "client123");
+                assert_eq!(expected_subject, "user-42");
+            }
+            _ => panic!("expected OAuth2 config"),
+        }
+
+        // Partially populated → error naming the next missing flag.
+        let partial = Args::try_parse_from([
+            "lumen",
+            "--auth",
+            "oauth2",
+            "--auth-oauth2-issuer-url",
+            "https://id.example.net",
+        ])?;
+        let err = build_auth_config(&partial)
+            .err()
+            .map(|e| e.to_string())
+            .expect("oauth2 with only issuer-url must fail");
+        assert!(err.contains("client-id"), "unexpected error: {err}");
+        Ok(())
+    }
 }

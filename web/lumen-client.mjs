@@ -93,8 +93,65 @@ const log = logger.forSubsystem('client');
 //                    BTN_SIDE=275, BTN_EXTRA=276
 export const BTN_CODES = [272, 274, 273, 275, 276];
 
-/** Maps Lumen codec names to WebRTC MIME types for setCodecPreferences(). */
-function codecNameToMime(codec) {
+/**
+ * Reduce a list of RTCStatsReport entries (or any iterable of stat-record
+ * objects with `type`/`kind` fields) into the structured snapshot used by the
+ * performance monitor and metrics copy button.
+ *
+ * Extracted from LumenClient.getStats() so the reduction can be unit-tested
+ * with fixture report data — no peer connection required.
+ *
+ * @param {{ forEach: (cb: (r: object) => void) => void } | Iterable<object>} reports
+ *   Stats reports; anything with a forEach works (RTCStatsReport), or pass an array.
+ * @returns {object} snapshot — see field list below; null-valued fields mean the
+ *   browser did not expose that statistic.
+ */
+export function summarizeStats(reports) {
+  const snap = {
+    videoBytes: 0, videoPackets: 0, videoLost: 0,
+    framesDecoded: 0, framesDropped: 0, framesReceived: 0,
+    jitter: null, rtt: null, decoderImpl: null,
+    // Extended fields (may be null in browsers that don't expose them)
+    nackCount: null, pliCount: null,
+    totalDecodeTime: null, totalInterFrameDelay: null,
+    framesPerSecond: null, keyFramesDecoded: null,
+  };
+  const visit = (r) => {
+    if (r.type === 'inbound-rtp' && r.kind === 'video') {
+      snap.videoBytes            = r.bytesReceived           ?? 0;
+      snap.videoPackets          = r.packetsReceived         ?? 0;
+      snap.videoLost             = r.packetsLost             ?? 0;
+      snap.framesDecoded         = r.framesDecoded           ?? 0;
+      snap.framesDropped         = r.framesDropped           ?? 0;
+      snap.framesReceived        = r.framesReceived          ?? 0;
+      snap.jitter                = r.jitter                  ?? null;
+      snap.decoderImpl           = r.decoderImplementation   ?? null;
+      snap.nackCount             = r.nackCount               ?? null;
+      snap.pliCount              = r.pliCount                ?? null;
+      snap.totalDecodeTime       = r.totalDecodeTime         ?? null;
+      snap.totalInterFrameDelay  = r.totalInterFrameDelay    ?? null;
+      snap.framesPerSecond       = r.framesPerSecond         ?? null;
+      snap.keyFramesDecoded      = r.keyFramesDecoded        ?? null;
+    }
+    if (r.type === 'remote-inbound-rtp' && r.kind === 'video') {
+      snap.rtt = r.roundTripTime ?? null;
+    }
+  };
+  if (typeof reports?.forEach === 'function') {
+    reports.forEach(visit);
+  } else {
+    for (const r of reports ?? []) visit(r);
+  }
+  return snap;
+}
+
+/**
+ * Maps Lumen codec names to WebRTC MIME types for setCodecPreferences().
+ * Exported for tests; used internally when applying the preferred-codec option.
+ * @param {string} [codec]
+ * @returns {string|null} MIME type, or null for unknown/undefined codecs.
+ */
+export function codecNameToMime(codec) {
   switch (codec?.toLowerCase()) {
     case 'h264': return 'video/H264';
     case 'h265': return 'video/H265';
@@ -392,7 +449,7 @@ export class LumenClient extends EventTarget {
    * @param {number} height - New compositor height in pixels (must be positive and even).
    */
   sendResize(width, height) {
-    if (this.#ws?.readyState === WebSocket.OPEN) {
+    if (this.#ws && this.#ws.readyState === WebSocket.OPEN) {
       this.#ws.send(JSON.stringify({ type: 'resize', width, height }));
     }
   }
@@ -423,7 +480,7 @@ export class LumenClient extends EventTarget {
    * @param {boolean} enabled
    */
   sendMetricsSubscription(enabled) {
-    if (this.#ws?.readyState === WebSocket.OPEN) {
+    if (this.#ws && this.#ws.readyState === WebSocket.OPEN) {
       this.#ws.send(JSON.stringify({ type: 'metrics_subscription', enabled }));
     }
   }
@@ -443,37 +500,7 @@ export class LumenClient extends EventTarget {
   async getStats() {
     if (!this.#pc) return null;
     const reports = await this.#pc.getStats();
-    const snap = {
-      videoBytes: 0, videoPackets: 0, videoLost: 0,
-      framesDecoded: 0, framesDropped: 0, framesReceived: 0,
-      jitter: null, rtt: null, decoderImpl: null,
-      // Extended fields (may be null in browsers that don't expose them)
-      nackCount: null, pliCount: null,
-      totalDecodeTime: null, totalInterFrameDelay: null,
-      framesPerSecond: null, keyFramesDecoded: null,
-    };
-    reports.forEach(r => {
-      if (r.type === 'inbound-rtp' && r.kind === 'video') {
-        snap.videoBytes            = r.bytesReceived           ?? 0;
-        snap.videoPackets          = r.packetsReceived         ?? 0;
-        snap.videoLost             = r.packetsLost             ?? 0;
-        snap.framesDecoded         = r.framesDecoded           ?? 0;
-        snap.framesDropped         = r.framesDropped           ?? 0;
-        snap.framesReceived        = r.framesReceived          ?? 0;
-        snap.jitter                = r.jitter                  ?? null;
-        snap.decoderImpl           = r.decoderImplementation   ?? null;
-        snap.nackCount             = r.nackCount               ?? null;
-        snap.pliCount              = r.pliCount                ?? null;
-        snap.totalDecodeTime       = r.totalDecodeTime         ?? null;
-        snap.totalInterFrameDelay  = r.totalInterFrameDelay    ?? null;
-        snap.framesPerSecond       = r.framesPerSecond         ?? null;
-        snap.keyFramesDecoded      = r.keyFramesDecoded        ?? null;
-      }
-      if (r.type === 'remote-inbound-rtp' && r.kind === 'video') {
-        snap.rtt = r.roundTripTime ?? null;
-      }
-    });
-    return snap;
+    return summarizeStats(reports);
   }
 
   // ── private helpers ──────────────────────────────────────────────────────────

@@ -279,7 +279,8 @@ export class InputHandler {
 
   #handleWheel(e) {
     e.preventDefault();
-    let { deltaX, deltaY, deltaMode } = e;
+    const { deltaMode } = e;
+    let { deltaX, deltaY } = e;
     let source = 'continuous';
     let v120_x = 0, v120_y = 0;
 

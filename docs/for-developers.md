@@ -204,6 +204,7 @@ CI fails on any of these, so run them before pushing:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets   # unwrap() is denied in library crates
 cargo deny check                        # supply chain (optional locally)
+npm ci && npm run lint                 # browser client (web/ + tests/), ESLint 9
 ```
 
 ### End-to-end tests (container mode)
@@ -257,6 +258,21 @@ Profiles land under `target/llvm-cov-target/`. CI's `coverage-e2e` job does the
 merge/report step (`llvm-profdata merge` + `llvm-cov report` over both the
 instrumented binaries and the test harnesses); the same recipe is in
 docs for reference if you want a local combined report.
+
+### Browser-client coverage (JS)
+
+The `web` CI job runs the Node test suite under [c8](https://github.com/bcoe/c8)
+(V8 coverage → lcov) and uploads to Codecov under the `js` flag. To reproduce
+locally:
+
+```bash
+npm run coverage:web   # writes coverage/lcov.info + coverage/lcov-report/
+```
+
+The report covers shipped browser-client sources only (`web/**/*.mjs`);
+tests, utility scripts, and fixtures are excluded via c8's `--include`.
+Line granularity comes from V8 function ranges, so treat it as a directional
+signal rather than a gate.
 
 ---
 

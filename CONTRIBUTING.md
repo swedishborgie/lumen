@@ -24,6 +24,7 @@ These are not style suggestions — CI fails without them:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets   # must be warning-free
 cargo test                              # unit + wiring tests
+npm ci && npm run lint                 # browser-client ESLint (needs Node 22+)
 node --test 'tests/*.test.mjs'          # browser-client tests (needs Node 22+)
 ```
 
@@ -90,6 +91,11 @@ Data-channel messages are JSON (schema in
 Keyboard input uses Linux evdev scancodes via `KEY_MAP`; extend that table for
 new keys and keep it consistent with the compositor's +8 → XKB conversion.
 
+The repo-root `package.json` exists only for dev tooling (ESLint); nothing in
+`web/` imports from it at runtime, and the served client has no dependencies.
+Run `npm ci && npm run lint` before pushing browser-client changes — CI lints
+`web/` and `tests/` with the flat config in `eslint.config.mjs`.
+
 ## Testing expectations
 
 - **Unit tests** live next to the code (`#[cfg(test)]` modules). Pure logic
@@ -102,9 +108,10 @@ new keys and keep it consistent with the compositor's +8 → XKB conversion.
   CI runs them on Rust changes — see [the testing guide](./docs/for-developers.md#tests)
   for setup. Behavior changes to media/input/clipboard paths need an e2e case.
 - **Coverage** is tracked on `main` via Codecov with a regression gate
-  (~37% region coverage, merged unit + daemon-e2e profiles). New untested code
-  will show up there; PRs that add significant logic without tests may be asked
-  to add some.
+  (~37% region coverage, merged unit + daemon-e2e profiles). The browser
+  client's Node test suite reports separately under the `js` flag. New untested
+  code will show up in either; PRs that add significant logic without tests may
+  be asked to add some.
 
 ## Commit and PR conventions
 

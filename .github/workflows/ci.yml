@@ -117,10 +117,29 @@ jobs:
         with:
           node-version: 22
 
+      # Lint first: cheap, and catches mistakes the hand-rolled tests miss.
+      - name: Install lint tooling
+        run: npm ci
+
+      - name: Lint browser client
+        run: npm run lint
+
       # Glob, not the bare directory: `node --test tests/` resolves "tests"
       # as a module entry point and fails with MODULE_NOT_FOUND.
-      - name: Run web tests
-        run: node --test 'tests/*.test.mjs'
+      # c8 wraps the run with V8 coverage and emits lcov for Codecov; --include
+      # scopes the report to shipped browser-client sources (web/**/*.mjs) —
+      # tests, scripts, and fixtures are excluded.
+      - name: Run web tests with coverage
+        run: npm run coverage:web
+
+      - name: Upload browser-client coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          slug: swedishborgie/lumen
+          files: coverage/lcov.info
+          flags: js
+          fail_ci_if_error: false
 
   # ─────────────────────────────────────────────────────────────────────────────
   # Supply-chain gate: cargo-deny advisories, licenses, source pins, and bans

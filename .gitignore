@@ -4,3 +4,4 @@ secret.env
 .pi/
 /target
 *.profraw
+.idea/

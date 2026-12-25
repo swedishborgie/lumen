@@ -18,6 +18,10 @@ description: "Set up a build environment to develop and contribute to Lumen."
 
 This page covers everything you need to build Lumen from source, run it locally, and get oriented enough to start contributing.
 
+> Before opening a pull request, read [`CONTRIBUTING.md`](../CONTRIBUTING.md) —
+> it lists the CI-enforced rules (lint policy, panic hygiene, architecture
+> constraints) and the PR checklist.
+
 ---
 
 ## Build Prerequisites
@@ -177,9 +181,82 @@ RUST_LOG=lumen=info,lumen_compositor=debug,lumen_webrtc=trace cargo run --releas
 
 ## Tests
 
+### Fast loop: unit + wiring tests
+
 ```bash
 cargo test
 ```
+
+This runs everything that doesn't need a running daemon: per-crate unit tests,
+the in-process channel-wiring tests (`tests/wiring.rs`), and the browser-client
+Node tests (`node --test 'tests/*.test.mjs'` — requires Node.js 22+).
+
+The end-to-end suite is `#[ignore]`d by default, so plain `cargo test` never
+blocks on it. It's optional: it needs a built daemon plus extra dependencies
+(docker or podman for container mode; PipeWire for the audio tests), but when
+those are present it's one command to run (see below).
+
+### Lint and format gates
+
+CI fails on any of these, so run them before pushing:
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets   # unwrap() is denied in library crates
+cargo deny check                        # supply chain (optional locally)
+```
+
+### End-to-end tests (container mode)
+
+The e2e suite (`crates/lumen-e2e`) drives a real daemon: it connects over the
+signaling WebSocket, receives media, sends input/clipboard events, and asserts
+on the results. It expects a running container exposing `:8080`:
+
+```bash
+# Build the labwc variant image (see docker/README.md for other variants)
+podman build -f docker/Dockerfile.labwc -t lumen:e2e .
+
+podman run -d --name lumen-e2e --network host \
+  -e E2E_NO_COMPOSITOR=1 -e E2E_FIXTURE_TIMER=1 \
+  lumen:e2e --no-launch-filter
+
+# Wait for it to become reachable, then run the suite
+LUMEN_CONTAINER_CMD=podman cargo test -p lumen-e2e --test e2e -- \
+  --ignored --nocapture --test-threads=1
+```
+
+`--network host` matters: the harness connects to `127.0.0.1:8080` and execs
+side commands (pw-play, fixture event log) into the container.
+
+### Coverage (unit + e2e)
+
+Unit-test-only coverage is a single alias:
+
+```bash
+cargo cov   # cargo-llvm-cov; excludes the e2e harness crates
+```
+
+The full CI coverage picture merges unit profiles with profiles collected from
+the *running daemon* during e2e tests (that's where compositor/encoder/audio
+code actually executes). To reproduce locally:
+
+```bash
+# 1. Build instrumented binaries, start PipeWire + fixture + lumen,
+#    and wait until :8080 is reachable
+scripts/start-instrumented-lumen.sh
+
+# 2. Run the e2e suite against the instrumented daemon
+LUMEN_E2E_MODE=direct cargo test -p lumen-e2e --test e2e -- \
+  --ignored --nocapture --test-threads=1
+
+# 3. Stop lumen + fixture gracefully (SIGINT flushes the .profraw)
+pkill -INT -f 'lumen --auth'; pkill -f 'lumen-e2e-fixture'
+```
+
+Profiles land under `target/llvm-cov-target/`. CI's `coverage-e2e` job does the
+merge/report step (`llvm-profdata merge` + `llvm-cov report` over both the
+instrumented binaries and the test harnesses); the same recipe is in
+docs for reference if you want a local combined report.
 
 ---
 

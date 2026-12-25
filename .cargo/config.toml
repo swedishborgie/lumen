@@ -7,4 +7,7 @@
 # denominator down with code that is never exercised by `cargo test`.
 
 [alias]
+# Unit-test coverage only (fast; no daemon involved). The e2e-inclusive
+# coverage run lives in CI's `coverage-e2e` job and can be reproduced locally
+# with scripts/start-instrumented-lumen.sh — see docs/for-developers.md.
 cov = "llvm-cov --workspace --exclude-from-report lumen-e2e --exclude-from-report lumen-e2e-fixture --summary-only"

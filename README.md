@@ -137,6 +137,8 @@ rather than streaming a Lumen-managed desktop.
 
 See [`docs/for-developers.md`](docs/for-developers.md) for the full per-distro package list.
 
+Want to contribute? See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the rules CI enforces and how to submit a PR.
+
 ### Build
 
 ```bash

@@ -428,9 +428,7 @@ pub fn read_ppid(pid: u32) -> Option<u32> {
 pub(crate) fn create_dmabuf_from_bo(bo: &BufferObject<()>) -> Result<Dmabuf, std::io::Error> {
     use smithay::backend::allocator::{dmabuf::DmabufFlags, Fourcc, Modifier};
 
-    let fd = bo
-        .fd()
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let fd = bo.fd().map_err(std::io::Error::other)?;
     let width = bo.width() as i32;
     let height = bo.height() as i32;
     let stride = bo.stride();

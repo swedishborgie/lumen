@@ -404,6 +404,7 @@ impl Capture {
                         height: self.size.1,
                         pts_ms,
                         captured_at: now,
+                        trace_seq: 0,
                     });
                 }
             }

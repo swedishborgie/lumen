@@ -28,6 +28,9 @@ use crate::types::CapturedFrame;
 /// Called on every timer tick inside the calloop event loop.
 pub fn render_and_capture(state: &mut AppState, damage_tracker: &mut OutputDamageTracker) {
     let now_ms = state.clock.now().as_millis() as u64;
+    // Stamped before GL render so `captured_at` (and the trace entry derived
+    // from it) covers capture + render, which is what downstream latency
+    // numbers should measure.
     let captured_at = Instant::now();
     let width = state.width.cast_unsigned();
     let height = state.height.cast_unsigned();
@@ -81,6 +84,11 @@ pub fn render_and_capture(state: &mut AppState, damage_tracker: &mut OutputDamag
     // wp_presentation_feedback to its surface commit and waits indefinitely for
     // `presented` or `discarded` before scheduling the next repaint.
     if let Some(states) = render_states {
+        // A frame was captured and queued for encoding. Record when so the
+        // compositor's "peer present but no frame captured recently" diagnostic
+        // reflects reality instead of always firing (it used to read a field that
+        // was never assigned, so `map_or` fell through to 999s every tick).
+        state.last_frame_tx_at = Some(std::time::Instant::now());
         let mut feedback = OutputPresentationFeedback::new(&output);
         let output_ref = output.clone();
         for window in state.space.elements().cloned().collect::<Vec<_>>() {
@@ -187,6 +195,12 @@ fn render_gles(
             let states = result.states;
             drop(target);
             state.gles_renderer = Some(renderer);
+            // Trace registration is env-gated inside `capture` (returns 0 and
+            // allocates nothing when LUMEN_PROFILE is unset).
+            let trace_seq = crate::trace::registry().capture(
+                now_ms,
+                u64::try_from(captured_at.elapsed().as_micros()).unwrap_or(u64::MAX),
+            );
             let _ = state.frame_tx.send(CapturedFrame {
                 rgba_buffer: None,
                 dmabuf: Some(dmabuf_clone),
@@ -195,6 +209,7 @@ fn render_gles(
                 height,
                 pts_ms: now_ms,
                 captured_at,
+                trace_seq,
             });
             state.encoded_frame_count += 1;
             Some(states)
@@ -315,6 +330,10 @@ fn render_pixman(
                 );
             }
             let rgba = Bytes::copy_from_slice(&state.frame_buffer);
+            let trace_seq = crate::trace::registry().capture(
+                now_ms,
+                u64::try_from(captured_at.elapsed().as_micros()).unwrap_or(u64::MAX),
+            );
             let _ = state.frame_tx.send(CapturedFrame {
                 rgba_buffer: Some(rgba),
                 dmabuf: None,
@@ -323,6 +342,7 @@ fn render_pixman(
                 height,
                 pts_ms: now_ms,
                 captured_at,
+                trace_seq,
             });
             state.encoded_frame_count += 1;
             Some(result.states)

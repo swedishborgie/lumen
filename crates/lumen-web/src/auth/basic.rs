@@ -17,6 +17,10 @@ use base64::Engine as _;
 
 /// Axum middleware that enforces HTTP Basic authentication via PAM.
 pub async fn auth_middleware(request: Request, next: Next) -> Response {
+    // Admit requests already authenticated via the API bearer token.
+    if super::bearer::is_api_authenticated(&request) {
+        return next.run(request).await;
+    }
     match extract_credentials(request.headers()) {
         None => {
             tracing::warn!("basic auth rejected: no credentials");

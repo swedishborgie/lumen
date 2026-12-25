@@ -83,11 +83,11 @@ export default [
     },
   },
 
-  // Node-side code (`tests/**/*.mjs`). They run under Node, so browser
-  // globals are absent unless explicitly stubbed. (scripts/ holds only shell
-  // scripts today; if JS ever lands there, add it to this pattern.)
+  // Node-side code (`tests/**/*.mjs` and `scripts/**/*.mjs`). They run under
+  // Node, so browser globals are absent unless explicitly stubbed. scripts/ now
+  // holds the headless-Chrome CDP profiling rig (profile-headless.mjs).
   {
-    files: ['tests/**/*.mjs'],
+    files: ['tests/**/*.mjs', 'scripts/**/*.mjs'],
     languageOptions: {
       ecmaVersion: 2024,
       sourceType: 'module',
@@ -108,9 +108,10 @@ export default [
     rules: {
       'no-console': 'off', // tests print diagnostics freely; scripts report progress
       // happy-dom is a devDependency used only from tests/fixtures — the
-      // generic no-extraneous-import rule would otherwise flag it.
+      // generic no-extraneous-import rule would otherwise flag it. `ws` backs
+      // the CDP rig in scripts/ (a devDependency, not shipped in web/).
       'n/no-extraneous-import': ['error', {
-        allowModules: ['happy-dom'],
+        allowModules: ['happy-dom', 'ws'],
       }],
     },
   },

@@ -3,13 +3,18 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use anyhow::{Context, Result};
-use axum::{middleware, routing::get, Router};
+use axum::{
+    middleware,
+    routing::{get, post},
+    Router,
+};
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
 
 use crate::assets::{index_handler, static_file_handler};
 use crate::auth::{basic, bearer, oauth2};
 use crate::signaling::{
-    config_handler, manifest_handler, ws_handler, DesktopViewer, SignalingState,
+    config_handler, manifest_handler, profile_stats_handler, ws_handler, DesktopViewer,
+    SignalingState,
 };
 use crate::types::{AuthConfig, WebServerConfig};
 
@@ -57,6 +62,7 @@ impl WebServer {
         let signaling_router = Router::new()
             .route("/ws/signal", get(ws_handler))
             .route("/api/config", get(config_handler))
+            .route("/api/profile/stats", post(profile_stats_handler))
             .with_state(state.clone());
 
         // Public routes that must remain accessible without authentication
@@ -147,29 +153,19 @@ impl WebServer {
             CorsLayer::permissive()
         };
 
-        match &self.config.auth {
-            AuthConfig::None => Ok(protected
-                .fallback(static_file_handler)
-                .merge(public_router)
-                .layer(cors)
-                .layer(TraceLayer::new_for_http())),
+        // Build the router protected by the *primary* auth method. The optional
+        // API bearer token is layered on top afterwards (see below) so that it
+        // is accepted in addition to — not instead of — the primary method.
+        let protected_app = match &self.config.auth {
+            AuthConfig::None => protected,
 
-            AuthConfig::Basic => Ok(protected
-                .route_layer(middleware::from_fn(basic::auth_middleware))
-                .fallback(static_file_handler)
-                .merge(public_router)
-                .layer(cors)
-                .layer(TraceLayer::new_for_http())),
+            AuthConfig::Basic => protected.route_layer(middleware::from_fn(basic::auth_middleware)),
 
             AuthConfig::Bearer { token } => {
                 let token_arc: std::sync::Arc<str> = token.clone().into();
-                Ok(protected
+                protected
                     .route_layer(middleware::from_fn(bearer::auth_middleware))
                     .route_layer(axum::Extension(token_arc))
-                    .fallback(static_file_handler)
-                    .merge(public_router)
-                    .layer(cors)
-                    .layer(TraceLayer::new_for_http()))
             }
 
             AuthConfig::OAuth2 {
@@ -190,19 +186,32 @@ impl WebServer {
                 .await?;
                 let oidc_arc = Arc::new(oidc);
 
-                let app = Router::new()
+                Router::new()
                     .route("/auth/callback", get(oauth2::callback_handler))
                     .merge(protected)
                     .route_layer(middleware::from_fn(oauth2::auth_middleware))
                     .route_layer(axum::Extension(oidc_arc))
-                    .fallback(static_file_handler)
-                    .merge(public_router)
-                    .layer(cors)
-                    .layer(TraceLayer::new_for_http());
-
-                Ok(app)
             }
-        }
+        };
+
+        // Optional API bearer token: layered as the outermost route middleware so
+        // a valid `Authorization: Bearer <api_token>` short-circuits before the
+        // primary auth runs. When no token is configured this is a no-op.
+        let protected_app = match self.config.api_token.as_deref() {
+            Some(token) => {
+                let token_arc: std::sync::Arc<str> = token.into();
+                protected_app
+                    .route_layer(middleware::from_fn(bearer::api_middleware))
+                    .route_layer(axum::Extension(Some(token_arc)))
+            }
+            None => protected_app,
+        };
+
+        Ok(protected_app
+            .fallback(static_file_handler)
+            .merge(public_router)
+            .layer(cors)
+            .layer(TraceLayer::new_for_http()))
     }
 }
 
@@ -315,6 +324,7 @@ mod tests {
             last_clipboard_json: Arc::new(tokio::sync::Mutex::new(None)),
             resize_tx,
             auth,
+            api_token: None,
             ice_servers: vec![],
             ice_relay_only: false,
             desktop_access: None,
@@ -436,5 +446,95 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    }
+
+    /// Build a config with an API token set on top of the given primary auth.
+    fn test_web_config_with_api_token(auth: AuthConfig, api_token: &str) -> WebServerConfig {
+        let mut cfg = test_web_config(auth);
+        cfg.api_token = Some(api_token.to_string());
+        cfg
+    }
+
+    #[tokio::test]
+    async fn api_token_admits_request_without_primary_credentials() {
+        // Primary auth is Bearer (would reject a request lacking its token), but
+        // the API token should admit the request on its own.
+        let server = WebServer::new(test_web_config_with_api_token(
+            AuthConfig::Bearer {
+                token: "primary".into(),
+            },
+            "apitoken",
+        ));
+        let app = server
+            .build_app(Router::new(), Router::new())
+            .await
+            .unwrap();
+        use tower::ServiceExt;
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/")
+                    .header(axum::http::header::AUTHORIZATION, "Bearer apitoken")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn wrong_api_token_is_rejected_without_primary_fallthrough() {
+        // A bearer header that matches neither the API token nor the primary
+        // token must be rejected by the API layer, not handed to primary auth.
+        let server = WebServer::new(test_web_config_with_api_token(
+            AuthConfig::Bearer {
+                token: "primary".into(),
+            },
+            "apitoken",
+        ));
+        let app = server
+            .build_app(Router::new(), Router::new())
+            .await
+            .unwrap();
+        use tower::ServiceExt;
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/")
+                    .header(axum::http::header::AUTHORIZATION, "Bearer nope")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn no_bearer_header_still_uses_primary_auth() {
+        // With an API token configured but no Authorization header, the request
+        // must fall through to the primary auth (Bearer), which rejects it.
+        let server = WebServer::new(test_web_config_with_api_token(
+            AuthConfig::Bearer {
+                token: "primary".into(),
+            },
+            "apitoken",
+        ));
+        let app = server
+            .build_app(Router::new(), Router::new())
+            .await
+            .unwrap();
+        use tower::ServiceExt;
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::UNAUTHORIZED);
     }
 }

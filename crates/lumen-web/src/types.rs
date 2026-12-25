@@ -92,6 +92,12 @@ pub struct WebServerConfig {
     pub resize_tx: tokio::sync::mpsc::Sender<(u32, u32)>,
     /// Authentication configuration.
     pub auth: AuthConfig,
+    /// Optional preshared **API bearer token**, accepted in addition to the
+    /// primary [`AuthConfig`] method. When set, a request carrying
+    /// `Authorization: Bearer <token>` matching this value is admitted without
+    /// going through the primary auth (OAuth2 session, Basic, etc.). Intended
+    /// for programmatic/API access and automated clients. `None` disables it.
+    pub api_token: Option<String>,
     /// ICE server list sent to the browser via `/api/config`.
     pub ice_servers: Vec<IceServerConfig>,
     /// Restrict the browser to TURN relay candidates, used for SSH forwarding.

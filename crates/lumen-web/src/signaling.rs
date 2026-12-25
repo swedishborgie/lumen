@@ -170,6 +170,16 @@ pub async fn config_handler(
     }))
 }
 
+/// Accepts a browser performance sample (a `getStats()` snapshot serialized
+/// as JSON) and appends it to the profile JSONL when `LUMEN_PROFILE=1`.
+///
+/// Always answers 204 so a profiling client never sees errors even when the
+/// server-side collector is disabled; samples are simply dropped then.
+pub async fn profile_stats_handler(body: String) -> impl IntoResponse {
+    crate::profile::collector().record(&body);
+    StatusCode::NO_CONTENT
+}
+
 /// Returns a dynamically generated PWA manifest with the hostname injected
 /// into the app `name` and `short_name` fields.
 pub async fn manifest_handler(
@@ -352,10 +362,21 @@ async fn handle_socket(mut socket: WebSocket, state: SignalingState) {
 
             // Push metrics to the browser at ~1 Hz, but only when subscribed.
             _ = metrics_ticker.tick(), if metrics_subscribed => {
-                let encoder = state.encoder_metrics_rx
+                let mut encoder = state.encoder_metrics_rx
                     .as_ref()
                     .map(|rx| rx.borrow().clone())
                     .unwrap_or_default();
+                // Drain the latency histograms accumulated since the last push.
+                // Only one consumer (this task) drains, so window boundaries are
+                // well defined; a second subscriber would simply see an empty
+                // window until the next tick.
+                if let Some(h) = encoder.encode_hist.as_ref() {
+                    encoder.encode_p50_us = h.snapshot().p50_us;
+                }
+                if let Some(h) = encoder.capture_hist.as_ref() {
+                    encoder.capture_p50_us = h.snapshot().p50_us;
+                    encoder.capture_p95_us = h.snapshot().p95_us;
+                }
                 let system = state.system_metrics_rx
                     .as_ref()
                     .map(|rx| rx.borrow().clone())

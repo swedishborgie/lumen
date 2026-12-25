@@ -15,6 +15,7 @@ import { ResizeManager }     from './ui/resize.mjs';
 import { TouchHandler }      from './ui/touch.mjs';
 import { FloatingKeyboard }  from './ui/keyboard-button.mjs';
 import { PerformanceMonitor } from './lumen-perf.mjs';
+import { ProfileLogger, profileRequested } from './lumen-profile.mjs';
 import { logger, Level }     from './lumen-debug.mjs';
 import { compositorToDisplayCoords } from './ui/coords.mjs';
 
@@ -36,6 +37,7 @@ export class LumenUI {
   #gamepad;     // GamepadController
   #resize;      // ResizeManager
   #perf;        // PerformanceMonitor
+  #profile;     // ProfileLogger | null (active when ?profile=1 or overlay on)
   #touch;       // TouchHandler | null (only on touch-capable devices)
   #keyboard;    // FloatingKeyboard | null (only on touch-capable devices)
 
@@ -109,6 +111,11 @@ export class LumenUI {
     });
     this.#resize  = new ResizeManager(video, videoContainer, client, this.#cursor);
     this.#perf    = new PerformanceMonitor(perfCanvas, client, video);
+    // Profiling sampler: started when the URL asks for it (?profile=1) or
+    // when the perf overlay is toggled on; stopped on disconnect/overlay off.
+    this.#profile = profileRequested()
+      ? new ProfileLogger(client, { verbose: true })
+      : null;
 
     // Touch and keyboard support — only on devices that support touch input.
     if ('ontouchstart' in window) {
@@ -188,6 +195,7 @@ export class LumenUI {
           this.#perf.start();
           this.#client.sendMetricsSubscription(true);
         }
+        this.#profile?.start();
         // Send the current size immediately so the compositor matches the viewport.
         this.#resize.sendCurrentSize();
         // Re-sync any gamepads that connected before the data channel was open,
@@ -196,6 +204,7 @@ export class LumenUI {
         this.#keyboard?.show();
       } else if (state === 'idle') {
         this.#perf.stop();
+        this.#profile?.stop();
         this.#gamepad.stop();
         this.#connectedGamepads.clear();
         this.#updateGamepadList();
@@ -654,6 +663,16 @@ export class LumenUI {
       } else {
         this.#perf.stop();
         if (connected) this.#client.sendMetricsSubscription(false);
+      }
+      // The overlay toggle also drives the profiling sampler when it wasn't
+      // already started via ?profile=1.
+      if (!this.#profile) {
+        this.#profile = new ProfileLogger(this.#client);
+      }
+      if (on && connected) {
+        this.#profile.start();
+      } else if (!profileRequested()) {
+        this.#profile.stop();
       }
     });
 

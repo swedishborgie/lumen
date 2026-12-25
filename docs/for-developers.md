@@ -274,6 +274,78 @@ tests, utility scripts, and fixtures are excluded via c8's `--include`.
 Line granularity comes from V8 function ranges, so treat it as a directional
 signal rather than a gate.
 
+### Performance profiling
+
+Lumen ships an opt-in profiling path for measuring capture → encode → push
+latency and frame pacing. It is additive and inert unless enabled.
+
+**Enabling.** Set `LUMEN_PROFILE=1` in the environment of the running daemon
+(e.g. via your service manager's env config). With it unset, the frame-trace ring
+and browser-stats collector allocate nothing and write nothing. Trace output goes
+to `$LUMEN_PROFILE_DIR` (default `/tmp/lumen-profile/`) as JSONL: one
+`frames-<pid>.jsonl` per daemon process (cumulative — restart the service for a
+fresh file) and one `browser-<pid>.jsonl` per connected client.
+
+**Tools** (all under `scripts/`):
+
+- `profile-headless.mjs` — a headless-Chrome CDP rig that establishes a real
+  authenticated WebRTC session against a running server and streams for a fixed
+  duration. It reads the API bearer token from `--token-file` (never argv, so the
+  secret stays out of shell history):
+
+  ```bash
+  node scripts/profile-headless.mjs \
+      --url https://localhost:8443 \
+      --token-file /path/to/token.txt \
+      --duration 20000 --port 9222 --ignore-tls [--fps N] [--no-profile]
+  ```
+
+  `--width/--height` pin a stable emulated viewport (default 1280×720) so the
+  client sends one deterministic resize instead of churning over headless
+  Chrome's tiny default window. `LUMEN_RIG_DEBUG=1` adds ICE/connection-state and
+  WebSocket close-code probes for diagnosing session teardowns.
+
+- `run-baseline.py` — repeatable measurement entry point. Snapshots trace line
+  counts before/after (it never deletes — the daemon's drainer holds open append
+  handles), runs the rig, reports the NEW lines, then invokes the analyzer:
+
+  ```bash
+  python3 scripts/run-baseline.py --duration 20000 --port 9222 \
+      [--fps N] [--repeats N] [--label NAME]
+  ```
+
+- `analyze-profile.py` — linear-interpolated percentiles per pipeline hop
+  (`capture_send_us`, `encode_start_us`, `encode_us` all/keyframe/inter,
+  `push_done_us`), frame sizes, capture pacing, and browser decode stats:
+
+  ```bash
+  python3 scripts/analyze-profile.py --dir /tmp/lumen-profile
+  # or pin an exact window of a cumulative file:
+  python3 scripts/analyze-profile.py --frames frames-<pid>.jsonl \
+      --browser browser-<pid>.jsonl --since <epoch_ms> --until <epoch_ms>
+  ```
+
+  Pacing is computed within contiguous segments (gaps > 200 ms are treated as
+  session boundaries and excluded), so multi-window captures report true
+  steady-state cadence rather than being skewed by inter-run pauses.
+
+**Deterministic motion.** For reproducible load, `lumen-e2e-fixture --timer`
+renders a sweeping marker at a fixed tick rate. It connects to a PID-named
+Wayland socket (`wayland-lumen-<pid>`), so relaunch it after every daemon restart
+— otherwise it points at a dead socket and captures nothing.
+
+**Gotchas learned the hard way:**
+
+- The web client **auto-connects on page load**. A rig that clicks the connect
+  toggle unconditionally will, by the time it clicks, hit the *disconnect* branch
+  and tear down its own healthy session ~2 s in. Always check the toggle's state
+  before clicking (the rig reads the button text and only clicks when idle).
+- Trace files are **cumulative per daemon PID**. Slice with `--since/--until` or
+  restart the service for a clean file; never delete them while the daemon runs.
+- Changing fps/codec mid-session reinitializes the encoder. The encoder loop now
+  drains frames queued during that reinit so a settings change doesn't leave a
+  persistent capture-to-encode backlog (see `src/tasks.rs`).
+
 ---
 
 ## Workspace Structure

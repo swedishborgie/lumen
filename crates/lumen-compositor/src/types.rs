@@ -97,6 +97,10 @@ pub struct CapturedFrame {
     /// instead of capture time shifts the video RTCP SR forward by the encode
     /// latency, causing the browser to delay audio by that amount.
     pub captured_at: Instant,
+    /// Sequence number of this frame's entry in the process-wide frame-trace
+    /// ring (`LUMEN_PROFILE=1`). `0` when tracing is disabled; downstream
+    /// stages use it to correlate per-hop timings. See [`crate::trace`].
+    pub trace_seq: u64,
 }
 
 /// A clipboard update event emitted by the compositor when the Wayland selection changes.
@@ -158,6 +162,7 @@ mod tests {
             height: 1,
             pts_ms: 42,
             captured_at: std::time::Instant::now(),
+            trace_seq: 0,
         };
         assert!(frame.rgba_buffer.is_some());
         assert!(frame.dmabuf.is_none());

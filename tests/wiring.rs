@@ -275,6 +275,7 @@ async fn encoder_gate_and_keyframe_contract() {
                             is_keyframe: true,
                             codec: lumen_encode::VideoCodec::H264,
                             captured_at: frame.captured_at,
+                            trace_seq: frame.trace_seq,
                         }));
                     }
                 }
@@ -319,5 +320,6 @@ fn captured_frame(w: u32, h: u32, pts: u64) -> lumen_compositor::CapturedFrame {
         height: h,
         pts_ms: pts,
         captured_at: std::time::Instant::now(),
+        trace_seq: 0,
     }
 }

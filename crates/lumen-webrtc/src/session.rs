@@ -379,10 +379,20 @@ impl WebRtcSession {
                 return Ok(());
             }
         };
+        let write_started = Instant::now();
         let result = writer
             .write(pt, frame.captured_at, rtp_time, frame.data.to_vec())
             .map_err(|e| anyhow!("Video write error: {:?}", e));
         if result.is_ok() {
+            // Record the RTP-push hop into the frame trace (no-op unless
+            // LUMEN_PROFILE=1). Offset is relative to the frame's own capture
+            // instant so records stay self-contained.
+            if frame.trace_seq != 0 {
+                lumen_compositor::trace::registry().record_push(
+                    frame.trace_seq,
+                    u64::try_from(write_started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                );
+            }
             // Wake the drive task immediately so it can flush the queued RTP
             // packets without waiting for the pacer-timeout sleep to expire.
             self.video_notify.notify_one();

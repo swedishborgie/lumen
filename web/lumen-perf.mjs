@@ -227,8 +227,8 @@ export class PerformanceMonitor {
       lines.push(
         ``,
         `--- Server-side ---`,
-        `Encode time:      ${f(last(this.#srvEncodeUs), ' µs', 0)}`,
-        `Capture latency:  ${f(last(this.#srvLatencyUs) != null ? last(this.#srvLatencyUs) / 1000 : null, ' ms', 2)}`,
+        `Encode time:      ${f(last(this.#srvEncodeUs), ' µs', 0)} (p50 ${f(enc.encode_p50_us ?? null, ' µs', 0)})`,
+        `Capture latency:  ${f(last(this.#srvLatencyUs) != null ? last(this.#srvLatencyUs) / 1000 : null, ' ms', 2)} (p50 ${f(enc.capture_p50_us ?? null, ' µs', 0)}, p95 ${f(enc.capture_p95_us ?? null, ' µs', 0)})`,
         `Server FPS:       ${f(last(this.#srvFps), ' fps', 0)}`,
         `Server drops:     ${enc.dropped_frames ?? '—'} cumulative`,
         `Resolution:       ${enc.width ?? '—'}×${enc.height ?? '—'}`,

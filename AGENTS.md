@@ -143,8 +143,9 @@ node --test 'tests/*.test.mjs'   # browser-client tests
 
 Prerequisites: `libx264`, `libva`, `libdrm`, `libopus`, `libwayland-dev`, PipeWire.
 Node.js 22+ is needed only for the two browser-client commands; the root
-`package.json` holds dev-only lint tooling (ESLint 9) — `web/` itself ships
-with no dependencies and no build step.
+`package.json` holds dev-only tooling (ESLint 9, happy-dom, c8) — `web/`
+itself ships with no dependencies and no build step. DOM-dependent client code
+is tested headlessly via `tests/fixtures/dom.mjs` (`withDom(t)`).
 
 ---
 

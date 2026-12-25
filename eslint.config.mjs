@@ -10,13 +10,32 @@
 
 import js from '@eslint/js';
 import globals from 'globals';
+import n from 'eslint-plugin-n';
 
 export default [
-  // Ignore generated/vendored content. There is none today, but keep the guard
-  // so a stray `node_modules` inside web/ can never be linted.
-  { ignores: ['**/node_modules/**', 'web/node_modules/**'] },
+  // Ignore generated/vendored content and coverage output. There is no
+  // vendored content today, but keep the guards so a stray `node_modules`
+  // inside web/ or a stale coverage/ dir can never be linted.
+  { ignores: ['**/node_modules/**', 'web/node_modules/**', 'coverage/**'] },
 
   js.configs.recommended,
+
+  // Node/module hygiene (eslint-plugin-n). Only the *module-graph* rules are
+  // safe everywhere: missing imports, deprecated APIs, extraneous deps. The
+  // `no-unsupported-features/*` rules are deliberately OFF — they evaluate
+  // browser globals (`localStorage`, `navigator`) against Node's version table
+  // and produce false positives on `web/`. Target Node is pinned in package.json.
+  {
+    plugins: { n },
+    rules: {
+      'n/no-missing-import': 'error',
+      'n/no-deprecated-api': 'error',
+      'n/no-unresolved': 'off', // handled by no-missing-import; avoid double-report
+      'n/no-unsupported-features/es-builtins': 'off',
+      'n/no-unsupported-features/es-syntax': 'off',
+      'n/no-unsupported-features/node-builtins': 'off',
+    },
+  },
 
   // Browser client code (`web/**/*.mjs`, plus the service worker).
   {
@@ -64,17 +83,35 @@ export default [
     },
   },
 
-  // Node-side code (`tests/**/*.mjs`, `scripts/*.mjs`). They run under Node,
-  // so browser globals are absent unless explicitly stubbed.
+  // Node-side code (`tests/**/*.mjs`). They run under Node, so browser
+  // globals are absent unless explicitly stubbed. (scripts/ holds only shell
+  // scripts today; if JS ever lands there, add it to this pattern.)
   {
-    files: ['tests/**/*.mjs', 'scripts/**/*.mjs'],
+    files: ['tests/**/*.mjs'],
     languageOptions: {
       ecmaVersion: 2024,
       sourceType: 'module',
-      globals: globals.node,
+      globals: {
+        ...globals.node,
+        // Test files construct browser events (KeyboardEvent, FocusEvent, …)
+        // that live on the happy-dom window installed by fixtures/dom.mjs, not
+        // as Node globals. Declare them so no-undef stays honest elsewhere.
+        KeyboardEvent: 'readonly',
+        FocusEvent: 'readonly',
+        MouseEvent: 'readonly',
+        PointerEvent: 'readonly',
+        InputEvent: 'readonly',
+        Event: 'readonly',
+        CustomEvent: 'readonly',
+      },
     },
     rules: {
       'no-console': 'off', // tests print diagnostics freely; scripts report progress
+      // happy-dom is a devDependency used only from tests/fixtures — the
+      // generic no-extraneous-import rule would otherwise flag it.
+      'n/no-extraneous-import': ['error', {
+        allowModules: ['happy-dom'],
+      }],
     },
   },
 

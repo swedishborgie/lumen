@@ -91,10 +91,12 @@ Data-channel messages are JSON (schema in
 Keyboard input uses Linux evdev scancodes via `KEY_MAP`; extend that table for
 new keys and keep it consistent with the compositor's +8 → XKB conversion.
 
-The repo-root `package.json` exists only for dev tooling (ESLint); nothing in
-`web/` imports from it at runtime, and the served client has no dependencies.
-Run `npm ci && npm run lint` before pushing browser-client changes — CI lints
-`web/` and `tests/` with the flat config in `eslint.config.mjs`.
+The repo-root `package.json` exists only for dev tooling (ESLint, happy-dom,
+c8); nothing in `web/` imports from it at runtime, and the served client has no
+dependencies. Run `npm ci && npm run lint` before pushing browser-client
+changes — CI lints `web/` and `tests/` with the flat config in
+`eslint.config.mjs`. DOM-touching modules are unit-tested against a headless
+DOM (happy-dom) via `tests/fixtures/dom.mjs`; see CONTRIBUTING.md.
 
 ## Testing expectations
 
@@ -112,6 +114,12 @@ Run `npm ci && npm run lint` before pushing browser-client changes — CI lints
   client's Node test suite reports separately under the `js` flag. New untested
   code will show up in either; PRs that add significant logic without tests may
   be asked to add some.
+- **DOM-dependent browser-client code** is tested against a real headless DOM
+  via happy-dom: use the `withDom(t)` helper from `tests/fixtures/dom.mjs`,
+  which installs a fresh `Window` as the process globals for one test and
+  restores them afterwards. Prefer extracting pure state machines (see
+  `web/ui/touch-state.mjs`) where possible, but focus/event/listener behaviour
+  belongs in happy-dom tests rather than hand-rolled stubs.
 
 ## Commit and PR conventions
 

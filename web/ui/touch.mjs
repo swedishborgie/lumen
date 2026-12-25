@@ -116,7 +116,14 @@ export class TouchHandler {
     for (const action of actions) {
       switch (action.type) {
         case 'input':
-          this.#client.sendInput(action.obj);
+          // The machine emits {type:'click', btn} for tap/long-press effects;
+          // translate to the pointer_button press+release pair the compositor
+          // expects (a bare 'click' type does not exist in InputEvent).
+          if (action.obj.type === 'click') {
+            this.#click(action.obj.btn);
+          } else {
+            this.#client.sendInput(action.obj);
+          }
           break;
         case 'move':
           this.#moveCursor(action.dx, action.dy);

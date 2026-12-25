@@ -179,7 +179,8 @@ pub enum EncoderBackend {
 /// A factory that constructs a concrete [`VideoEncoder`] for a given backend
 /// and config. Returning `Err` signals "this backend is unavailable", which
 /// drives the fallback chain in [`create_encoder_with`].
-pub type EncoderFactory<'a> = &'a dyn Fn(&EncoderConfig, EncoderBackend) -> Result<Box<dyn VideoEncoder>>;
+pub type EncoderFactory<'a> =
+    &'a dyn Fn(&EncoderConfig, EncoderBackend) -> Result<Box<dyn VideoEncoder>>;
 
 /// The production factory: delegates to the real hardware/software encoders.
 fn real_encoder_factory(
@@ -377,9 +378,8 @@ mod tests {
         // Preferred codec AV1 fails on VA-API; H264 retry also fails; x264 wins.
         let cfg = vaapi_config(VideoCodec::Av1);
         let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let factory = recording_factory(calls.clone(), |call| {
-            matches!(call, BackendCall::Software)
-        });
+        let factory =
+            recording_factory(calls.clone(), |call| matches!(call, BackendCall::Software));
 
         let enc = create_encoder_with(&cfg, &factory).expect("encoder");
         drop(enc);
@@ -410,7 +410,10 @@ mod tests {
         let calls = calls.borrow();
         assert_eq!(
             calls.as_slice(),
-            &[BackendCall::Vaapi(VideoCodec::Av1), BackendCall::Vaapi(VideoCodec::H264)]
+            &[
+                BackendCall::Vaapi(VideoCodec::Av1),
+                BackendCall::Vaapi(VideoCodec::H264)
+            ]
         );
     }
 

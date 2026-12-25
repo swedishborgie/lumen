@@ -33,7 +33,12 @@ use device::GamepadDevice;
 /// which lets [`GamepadManager`]'s routing logic be exercised end-to-end.
 pub trait VirtualGamepadBackend: Send {
     /// Emit a button event for the given raw browser button index.
-    fn send_button(&mut self, button_idx: u8, pressed: bool, value: f32) -> Result<(), GamepadError>;
+    fn send_button(
+        &mut self,
+        button_idx: u8,
+        pressed: bool,
+        value: f32,
+    ) -> Result<(), GamepadError>;
     /// Emit an axis movement event for the given raw browser axis index.
     fn send_axis(&mut self, axis_idx: u8, value: f32) -> Result<(), GamepadError>;
     /// Poll pending force-feedback play events (non-blocking).
@@ -446,7 +451,10 @@ mod manager_tests {
         }
     }
 
-    fn shared_backend() -> (std::sync::Arc<std::sync::Mutex<RecordedEvents>>, Box<dyn VirtualGamepadBackend>) {
+    fn shared_backend() -> (
+        std::sync::Arc<std::sync::Mutex<RecordedEvents>>,
+        Box<dyn VirtualGamepadBackend>,
+    ) {
         let recorder = std::sync::Arc::new(std::sync::Mutex::new(RecordedEvents::default()));
         (recorder.clone(), Box::new(SharedBackend(recorder)))
     }
@@ -474,7 +482,11 @@ mod manager_tests {
         let (recorder, backend) = shared_backend();
         mgr.insert_backend_for_test(0, backend);
 
-        mgr.handle_event(GamepadEvent::Axis { index: 0, axis: 2, value: -0.5 });
+        mgr.handle_event(GamepadEvent::Axis {
+            index: 0,
+            axis: 2,
+            value: -0.5,
+        });
 
         let rec = recorder.lock().unwrap();
         assert_eq!(rec.axes, vec![(2, -0.5)]);
@@ -495,7 +507,10 @@ mod manager_tests {
         });
 
         let rec = recorder.lock().unwrap();
-        assert!(rec.buttons.is_empty(), "event for unknown index leaked to backend");
+        assert!(
+            rec.buttons.is_empty(),
+            "event for unknown index leaked to backend"
+        );
     }
 
     #[test]
@@ -513,6 +528,9 @@ mod manager_tests {
         });
 
         let rec = recorder.lock().unwrap();
-        assert!(rec.buttons.is_empty(), "backend should be gone after disconnect");
+        assert!(
+            rec.buttons.is_empty(),
+            "backend should be gone after disconnect"
+        );
     }
 }

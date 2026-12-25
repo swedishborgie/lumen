@@ -187,7 +187,9 @@ fn run_encoder_loop(
     mut codec_rx: tokio::sync::watch::Receiver<String>,
     mut fps_rx: tokio::sync::watch::Receiver<f64>,
     follow_capture_size: bool,
-    encode_fn: &dyn Fn(&lumen_encode::EncoderConfig) -> anyhow::Result<Box<dyn lumen_encode::VideoEncoder>>,
+    encode_fn: &dyn Fn(
+        &lumen_encode::EncoderConfig,
+    ) -> anyhow::Result<Box<dyn lumen_encode::VideoEncoder>>,
 ) {
     let encoder_config = config;
     let mut current_config = encoder_config.clone();
@@ -207,160 +209,160 @@ fn run_encoder_loop(
     let mut encoder_height = encoder_config.height;
     let mut frame_interval = std::time::Duration::from_secs_f64(1.0 / encoder_config.fps);
     loop {
-            // Check for a pending resize before blocking on the next frame.
-            match enc_resize_rx.try_recv() {
-                Ok((w, h)) => {
-                    tracing::info!("Encoder resizing to {w}x{h}");
-                    match encoder.resize(w, h) {
-                        Ok(()) => {
-                            encoder_width = w;
-                            encoder_height = h;
-                        }
-                        Err(e) => tracing::error!("Encoder resize failed: {e:#}"),
+        // Check for a pending resize before blocking on the next frame.
+        match enc_resize_rx.try_recv() {
+            Ok((w, h)) => {
+                tracing::info!("Encoder resizing to {w}x{h}");
+                match encoder.resize(w, h) {
+                    Ok(()) => {
+                        encoder_width = w;
+                        encoder_height = h;
                     }
+                    Err(e) => tracing::error!("Encoder resize failed: {e:#}"),
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
             }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+        }
 
-            // Check for codec or FPS changes; reinitialize the encoder if needed.
-            let codec_changed = codec_rx.has_changed().unwrap_or(false);
-            let fps_changed = fps_rx.has_changed().unwrap_or(false);
-            if codec_changed || fps_changed {
-                if codec_changed {
-                    let codec_str = codec_rx.borrow_and_update().clone();
-                    match codec_str.parse::<lumen_encode::VideoCodec>() {
-                        Ok(c) => current_config.codec = c,
-                        Err(_) => tracing::warn!("Unknown codec '{}'; ignoring", codec_str),
-                    }
+        // Check for codec or FPS changes; reinitialize the encoder if needed.
+        let codec_changed = codec_rx.has_changed().unwrap_or(false);
+        let fps_changed = fps_rx.has_changed().unwrap_or(false);
+        if codec_changed || fps_changed {
+            if codec_changed {
+                let codec_str = codec_rx.borrow_and_update().clone();
+                match codec_str.parse::<lumen_encode::VideoCodec>() {
+                    Ok(c) => current_config.codec = c,
+                    Err(_) => tracing::warn!("Unknown codec '{}'; ignoring", codec_str),
                 }
-                if fps_changed {
-                    current_config.fps = *fps_rx.borrow_and_update();
-                    frame_interval =
-                        std::time::Duration::from_secs_f64(1.0 / current_config.fps.max(1.0));
-                }
-                tracing::info!(
-                    codec = %current_config.codec,
-                    fps = current_config.fps,
-                    "Encoder settings changed; reinitializing"
-                );
-                current_config.width = encoder_width;
-                current_config.height = encoder_height;
-                match encode_fn(&current_config) {
-                    Ok(e) => encoder = e,
-                    Err(e) => tracing::error!("Encoder reinit failed: {e:#}"),
-                }
-                keyframe_flag.store(true, Ordering::Relaxed);
             }
+            if fps_changed {
+                current_config.fps = *fps_rx.borrow_and_update();
+                frame_interval =
+                    std::time::Duration::from_secs_f64(1.0 / current_config.fps.max(1.0));
+            }
+            tracing::info!(
+                codec = %current_config.codec,
+                fps = current_config.fps,
+                "Encoder settings changed; reinitializing"
+            );
+            current_config.width = encoder_width;
+            current_config.height = encoder_height;
+            match encode_fn(&current_config) {
+                Ok(e) => encoder = e,
+                Err(e) => tracing::error!("Encoder reinit failed: {e:#}"),
+            }
+            keyframe_flag.store(true, Ordering::Relaxed);
+        }
 
-            let frame = match frame_rx.blocking_recv() {
-                Ok(f) => {
-                    if first_frame_at.is_none() {
-                        first_frame_at = Some(std::time::Instant::now());
-                    }
-                    f
+        let frame = match frame_rx.blocking_recv() {
+            Ok(f) => {
+                if first_frame_at.is_none() {
+                    first_frame_at = Some(std::time::Instant::now());
                 }
-                Err(broadcast::error::RecvError::Lagged(n)) => {
-                    dropped_count += n;
-                    continue;
-                }
-                Err(_) => break,
-            };
-            // [diag] frames keep arriving but the encoder produced nothing.
-            if encoded_count == 0 {
-                if let Some(t0) = first_frame_at {
-                    if t0.elapsed() > std::time::Duration::from_secs(3)
-                        && diag_since_first.is_multiple_of(15)
-                    {
-                        diag_since_first += 1;
-                        tracing::warn!(
-                            got = format!("{}x{}", frame.width, frame.height),
-                            want = format!("{}x{}", encoder_width, encoder_height),
-                            secs = t0.elapsed().as_secs(),
-                            "[diag] frames arriving but encoder produced 0 frames"
-                        );
-                    }
+                f
+            }
+            Err(broadcast::error::RecvError::Lagged(n)) => {
+                dropped_count += n;
+                continue;
+            }
+            Err(_) => break,
+        };
+        // [diag] frames keep arriving but the encoder produced nothing.
+        if encoded_count == 0 {
+            if let Some(t0) = first_frame_at {
+                if t0.elapsed() > std::time::Duration::from_secs(3)
+                    && diag_since_first.is_multiple_of(15)
+                {
+                    diag_since_first += 1;
+                    tracing::warn!(
+                        got = format!("{}x{}", frame.width, frame.height),
+                        want = format!("{}x{}", encoder_width, encoder_height),
+                        secs = t0.elapsed().as_secs(),
+                        "[diag] frames arriving but encoder produced 0 frames"
+                    );
                 }
             }
-            // Warn when a frame arrives with abnormally high capture-to-encode latency.
-            // This indicates the compositor or encoder pipeline is stalling — on a
-            // discrete GPU this is often caused by GPU fence contention on the DMA-BUF.
-            let capture_latency = frame.captured_at.elapsed();
-            if capture_latency > frame_interval * 2 {
-                tracing::warn!(
+        }
+        // Warn when a frame arrives with abnormally high capture-to-encode latency.
+        // This indicates the compositor or encoder pipeline is stalling — on a
+        // discrete GPU this is often caused by GPU fence contention on the DMA-BUF.
+        let capture_latency = frame.captured_at.elapsed();
+        if capture_latency > frame_interval * 2 {
+            tracing::warn!(
                     ms = capture_latency.as_millis(),
                     "Frame arrived at encoder with high latency — possible GPU fence stall or compositor backpressure"
                 );
-            }
-            // Skip encoding when nobody is watching.
-            if peer_count.load(Ordering::Relaxed) == 0 {
+        }
+        // Skip encoding when nobody is watching.
+        if peer_count.load(Ordering::Relaxed) == 0 {
+            continue;
+        }
+        // Skip frames from the old resolution that arrived after a resize.
+        if frame.width != encoder_width || frame.height != encoder_height {
+            if follow_capture_size {
+                match encoder.resize(frame.width, frame.height) {
+                    Ok(()) => {
+                        encoder_width = frame.width;
+                        encoder_height = frame.height;
+                        keyframe_flag.store(true, Ordering::Relaxed);
+                    }
+                    Err(err) => {
+                        tracing::error!("Could not encode new display size: {err:#}");
+                        continue;
+                    }
+                }
+            } else {
+                if frame_drops.is_multiple_of(30) {
+                    tracing::warn!(
+                        got = format!("{}x{}", frame.width, frame.height),
+                        want = format!("{}x{}", encoder_width, encoder_height),
+                        total = frame_drops,
+                        "[diag] encoder dropping frames: size mismatch"
+                    );
+                }
+                frame_drops += 1;
                 continue;
             }
-            // Skip frames from the old resolution that arrived after a resize.
-            if frame.width != encoder_width || frame.height != encoder_height {
-                if follow_capture_size {
-                    match encoder.resize(frame.width, frame.height) {
-                        Ok(()) => {
-                            encoder_width = frame.width;
-                            encoder_height = frame.height;
-                            keyframe_flag.store(true, Ordering::Relaxed);
-                        }
-                        Err(err) => {
-                            tracing::error!("Could not encode new display size: {err:#}");
-                            continue;
-                        }
-                    }
-                } else {
-                    if frame_drops.is_multiple_of(30) {
-                        tracing::warn!(
-                            got = format!("{}x{}", frame.width, frame.height),
-                            want = format!("{}x{}", encoder_width, encoder_height),
-                            total = frame_drops,
-                            "[diag] encoder dropping frames: size mismatch"
-                        );
-                    }
-                    frame_drops += 1;
-                    continue;
+        }
+        // Service any pending keyframe request before encoding.
+        if keyframe_flag.swap(false, Ordering::Relaxed) {
+            encoder.request_keyframe();
+        }
+        let encode_start = std::time::Instant::now();
+        match encoder.encode(frame) {
+            Ok(Some(ef)) => {
+                // Durations are saturating-capped at u64::MAX rather than
+                // truncating; realistic values are far below the cap anyway.
+                let encode_time_us =
+                    u64::try_from(encode_start.elapsed().as_micros()).unwrap_or(u64::MAX);
+                encoded_count += 1;
+                if let Some(ref tx) = metrics_tx {
+                    let now_ms = u64::try_from(
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_millis(),
+                    )
+                    .unwrap_or(u64::MAX);
+                    let _ = tx.send(lumen_web::metrics::EncoderMetrics {
+                        timestamp_ms: now_ms,
+                        frames_encoded: encoded_count,
+                        encode_time_us,
+                        capture_latency_us: u64::try_from(capture_latency.as_micros())
+                            .unwrap_or(u64::MAX),
+                        frame_size_bytes: ef.data.len(),
+                        keyframe: ef.is_keyframe,
+                        dropped_frames: dropped_count,
+                        width: encoder_width,
+                        height: encoder_height,
+                    });
                 }
+                let _ = encoded_tx.send(Arc::new(ef));
             }
-            // Service any pending keyframe request before encoding.
-            if keyframe_flag.swap(false, Ordering::Relaxed) {
-                encoder.request_keyframe();
-            }
-            let encode_start = std::time::Instant::now();
-            match encoder.encode(frame) {
-                Ok(Some(ef)) => {
-                    // Durations are saturating-capped at u64::MAX rather than
-                    // truncating; realistic values are far below the cap anyway.
-                    let encode_time_us =
-                        u64::try_from(encode_start.elapsed().as_micros()).unwrap_or(u64::MAX);
-                    encoded_count += 1;
-                    if let Some(ref tx) = metrics_tx {
-                        let now_ms = u64::try_from(
-                            std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .unwrap_or_default()
-                                .as_millis(),
-                        )
-                        .unwrap_or(u64::MAX);
-                        let _ = tx.send(lumen_web::metrics::EncoderMetrics {
-                            timestamp_ms: now_ms,
-                            frames_encoded: encoded_count,
-                            encode_time_us,
-                            capture_latency_us: u64::try_from(capture_latency.as_micros())
-                                .unwrap_or(u64::MAX),
-                            frame_size_bytes: ef.data.len(),
-                            keyframe: ef.is_keyframe,
-                            dropped_frames: dropped_count,
-                            width: encoder_width,
-                            height: encoder_height,
-                        });
-                    }
-                    let _ = encoded_tx.send(Arc::new(ef));
-                }
-                Ok(None) => {}
-                Err(e) => tracing::warn!("Encode error: {e:#}"),
-            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!("Encode error: {e:#}"),
+        }
     }
 }
 
@@ -1301,10 +1303,7 @@ mod encoder_loop_tests {
         /// dedicated subscription and waits with `tokio::time::timeout`,
         /// handing the result back over a std mpsc channel. The runner's own
         /// `encoded_rx` subscription is untouched.
-        fn recv_encoded(
-            &mut self,
-            timeout: std::time::Duration,
-        ) -> Option<Arc<EncodedFrame>> {
+        fn recv_encoded(&mut self, timeout: std::time::Duration) -> Option<Arc<EncodedFrame>> {
             // A fresh subscription so the worker thread owns its receiver;
             // frames sent before this call are not seen, which matches how
             // tests are written (send, then recv).
@@ -1314,7 +1313,10 @@ mod encoder_loop_tests {
                 let result = block_on_recv(rx, timeout);
                 let _ = tx.send(result);
             });
-            std_rx.recv_timeout(timeout + std::time::Duration::from_millis(100)).ok().flatten()
+            std_rx
+                .recv_timeout(timeout + std::time::Duration::from_millis(100))
+                .ok()
+                .flatten()
         }
 
         /// Receive the latest metrics snapshot, if the runner was built with
@@ -1367,7 +1369,8 @@ mod encoder_loop_tests {
         // Encoded broadcast: the runner keeps a sender clone for fresh
         // subscriptions in recv_encoded; this initial receiver is kept alive
         // (not dropped) so the channel never reports "no receivers".
-        let (encoded_tx_for_loop, _encoded_rx_keepalive) = broadcast::channel::<Arc<EncodedFrame>>(256);
+        let (encoded_tx_for_loop, _encoded_rx_keepalive) =
+            broadcast::channel::<Arc<EncodedFrame>>(256);
         // Resize channel: runner holds the sender, loop gets the receiver.
         let (resize_tx, resize_rx) = std::sync::mpsc::channel::<(u32, u32)>();
         // Watch channels: runner holds senders; loop subscribes receivers.
@@ -1375,7 +1378,8 @@ mod encoder_loop_tests {
         let (fps_tx, fps_rx) = tokio::sync::watch::channel(config.fps);
         // Metrics watch channel (optional).
         let (metrics_tx, metrics_rx) = if opts.with_metrics {
-            let (tx, rx) = tokio::sync::watch::channel(lumen_web::metrics::EncoderMetrics::default());
+            let (tx, rx) =
+                tokio::sync::watch::channel(lumen_web::metrics::EncoderMetrics::default());
             (Some(tx), Some(rx))
         } else {
             (None, None)
@@ -1403,13 +1407,11 @@ mod encoder_loop_tests {
                 follow_capture_size,
                 &|cfg: &EncoderConfig| -> Result<Box<dyn VideoEncoder>> {
                     created.fetch_add(1, Ordering::Relaxed);
-                    Ok(Box::new(FakeEncoder::new(
-                        cfg.width,
-                        cfg.height,
-                        recorder.clone(),
-                    )
-                    .with_failures(opts.fail_resize, opts.fail_encode)
-                    .slow(opts.slow_encode_ms)))
+                    Ok(Box::new(
+                        FakeEncoder::new(cfg.width, cfg.height, recorder.clone())
+                            .with_failures(opts.fail_resize, opts.fail_encode)
+                            .slow(opts.slow_encode_ms),
+                    ))
                 },
             );
         });
@@ -1440,14 +1442,20 @@ mod encoder_loop_tests {
         let mut runner = spawn_fake_loop(recorder.clone(), created.clone(), LoopOpts::default());
 
         runner.send_frame(frame(64, 64, 42));
-        let ef = runner.recv_encoded(TIMEOUT).expect("encoded frame within timeout");
+        let ef = runner
+            .recv_encoded(TIMEOUT)
+            .expect("encoded frame within timeout");
         assert_eq!(ef.pts_ms, 42);
         assert!(!ef.data.is_empty());
         // Annex-B start code present.
         assert_eq!(&ef.data[..4], &[0x00, 0x00, 0x00, 0x01]);
 
         runner.stop();
-        assert_eq!(created.load(Ordering::Relaxed), 1, "factory called once at startup");
+        assert_eq!(
+            created.load(Ordering::Relaxed),
+            1,
+            "factory called once at startup"
+        );
         assert_eq!(recorder.count_of(RecorderEvent::Encode), 1);
     }
 
@@ -1464,7 +1472,9 @@ mod encoder_loop_tests {
         // Give the loop time to consume and skip the frame.
         std::thread::sleep(std::time::Duration::from_millis(100));
         assert!(
-            runner.recv_encoded(std::time::Duration::from_millis(50)).is_none(),
+            runner
+                .recv_encoded(std::time::Duration::from_millis(50))
+                .is_none(),
             "no encoded frame expected while peer_count == 0"
         );
         assert_eq!(recorder.count_of(RecorderEvent::Encode), 0);
@@ -1472,7 +1482,9 @@ mod encoder_loop_tests {
         // A peer connects; the next frame must be encoded.
         runner.set_peer_count(1);
         runner.send_frame(frame(64, 64, 2));
-        let ef = runner.recv_encoded(TIMEOUT).expect("encoded frame after peer joins");
+        let ef = runner
+            .recv_encoded(TIMEOUT)
+            .expect("encoded frame after peer joins");
         assert_eq!(ef.pts_ms, 2);
 
         runner.stop();
@@ -1489,8 +1501,14 @@ mod encoder_loop_tests {
         runner.request_keyframe();
         runner.send_frame(frame(64, 64, 7));
         let ef = runner.recv_encoded(TIMEOUT).expect("encoded frame");
-        assert!(ef.is_keyframe, "first frame after keyframe request must be a keyframe");
-        assert!(!runner.keyframe_flag.load(Ordering::Relaxed), "flag cleared after servicing");
+        assert!(
+            ef.is_keyframe,
+            "first frame after keyframe request must be a keyframe"
+        );
+        assert!(
+            !runner.keyframe_flag.load(Ordering::Relaxed),
+            "flag cleared after servicing"
+        );
         assert_eq!(recorder.count_of(RecorderEvent::KeyframeRequest), 1);
 
         // Next frame is not a keyframe (flag was consumed).
@@ -1512,7 +1530,9 @@ mod encoder_loop_tests {
         runner.request_resize(128, 96);
         // Wait for the resize to be applied before sending frames.
         let deadline = std::time::Instant::now() + TIMEOUT;
-        while recorder.count_of(RecorderEvent::Resize(128, 96)) == 0 && std::time::Instant::now() < deadline {
+        while recorder.count_of(RecorderEvent::Resize(128, 96)) == 0
+            && std::time::Instant::now() < deadline
+        {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(
@@ -1524,7 +1544,9 @@ mod encoder_loop_tests {
         runner.send_frame(frame(64, 64, 1));
         // New-size frame is encoded.
         runner.send_frame(frame(128, 96, 2));
-        let ef = runner.recv_encoded(TIMEOUT).expect("encoded frame at new size");
+        let ef = runner
+            .recv_encoded(TIMEOUT)
+            .expect("encoded frame at new size");
         assert_eq!(ef.pts_ms, 2);
 
         runner.stop();
@@ -1547,7 +1569,9 @@ mod encoder_loop_tests {
 
         // Frame arrives at a different size than config (64x64).
         runner.send_frame(frame(320, 240, 5));
-        let ef = runner.recv_encoded(TIMEOUT).expect("encoded frame after auto-resize");
+        let ef = runner
+            .recv_encoded(TIMEOUT)
+            .expect("encoded frame after auto-resize");
         assert_eq!(ef.pts_ms, 5);
         assert!(
             recorder.count_of(RecorderEvent::Resize(320, 240)) > 0,
@@ -1577,7 +1601,9 @@ mod encoder_loop_tests {
         );
         // Reinit sets the keyframe flag; next frame must be a keyframe.
         runner.send_frame(frame(64, 64, 9));
-        let ef = runner.recv_encoded(TIMEOUT).expect("encoded frame after codec change");
+        let ef = runner
+            .recv_encoded(TIMEOUT)
+            .expect("encoded frame after codec change");
         assert!(ef.is_keyframe, "reinit forces a keyframe on the next frame");
 
         runner.stop();
@@ -1595,7 +1621,10 @@ mod encoder_loop_tests {
         while created.load(Ordering::Relaxed) < 2 && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(created.load(Ordering::Relaxed) >= 2, "fps change should reinitialize");
+        assert!(
+            created.load(Ordering::Relaxed) >= 2,
+            "fps change should reinitialize"
+        );
 
         runner.stop();
     }
@@ -1677,8 +1706,12 @@ mod encoder_loop_tests {
         drop(resize_tx);
         drop(codec_tx);
         drop(fps_tx);
-        join.join().expect("loop thread should exit cleanly on factory failure");
-        assert!(encoded_rx.try_recv().is_err(), "no encoded frames on factory failure");
+        join.join()
+            .expect("loop thread should exit cleanly on factory failure");
+        assert!(
+            encoded_rx.try_recv().is_err(),
+            "no encoded frames on factory failure"
+        );
     }
 
     /// The loop exits when the resize channel disconnects (sender dropped).

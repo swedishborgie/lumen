@@ -231,12 +231,7 @@ impl CaptureLoop {
 
     /// Apply a bitrate change if it differs from the last applied value.
     pub fn apply_bitrate(&mut self, bps: i32) {
-        if bps != self.last_bitrate
-            && self
-                .encoder
-                .set_bitrate(opus::Bitrate::Bits(bps))
-                .is_ok()
-        {
+        if bps != self.last_bitrate && self.encoder.set_bitrate(opus::Bitrate::Bits(bps)).is_ok() {
             tracing::debug!("Opus bitrate updated to {bps} bps");
             self.last_bitrate = bps;
         }
@@ -313,8 +308,8 @@ mod tests {
             1 => Channels::Mono,
             _ => Channels::Stereo,
         };
-        let mut encoder = Encoder::new(sample_rate, opus_channels, Application::LowDelay)
-            .expect("opus encoder");
+        let mut encoder =
+            Encoder::new(sample_rate, opus_channels, Application::LowDelay).expect("opus encoder");
         encoder
             .set_bitrate(opus::Bitrate::Bits(bitrate))
             .expect("set bitrate");
@@ -340,8 +335,17 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(4);
 
         // Feed fewer samples than one full frame.
-        cl.ingest(&PcmFrame { samples: vec![0.1; 500] }, true, &tx);
-        assert!(rx.try_recv().is_err(), "partial frame must not emit a packet");
+        cl.ingest(
+            &PcmFrame {
+                samples: vec![0.1; 500],
+            },
+            true,
+            &tx,
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "partial frame must not emit a packet"
+        );
     }
 
     #[test]
@@ -350,13 +354,25 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(4);
 
         // 1920 interleaved samples = exactly one frame.
-        cl.ingest(&PcmFrame { samples: vec![0.1; 1920] }, true, &tx);
+        cl.ingest(
+            &PcmFrame {
+                samples: vec![0.1; 1920],
+            },
+            true,
+            &tx,
+        );
         let pkt = rx.try_recv().expect("one packet");
         assert_eq!(pkt.pts_samples, 0, "first frame pts is 0");
         assert!(!pkt.data.is_empty());
 
         // Second frame advances pts by frame_size (960).
-        cl.ingest(&PcmFrame { samples: vec![0.1; 1920] }, true, &tx);
+        cl.ingest(
+            &PcmFrame {
+                samples: vec![0.1; 1920],
+            },
+            true,
+            &tx,
+        );
         let pkt2 = rx.try_recv().expect("second packet");
         assert_eq!(pkt2.pts_samples, 960);
     }
@@ -367,7 +383,13 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(8);
 
         // 3840 samples = two full frames in one ingest.
-        cl.ingest(&PcmFrame { samples: vec![0.1; 3840] }, true, &tx);
+        cl.ingest(
+            &PcmFrame {
+                samples: vec![0.1; 3840],
+            },
+            true,
+            &tx,
+        );
         let p1 = rx.try_recv().expect("first");
         let p2 = rx.try_recv().expect("second");
         assert_eq!(p1.pts_samples, 0);
@@ -381,11 +403,23 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(4);
 
         // has_peers == false: frame is consumed, pts advances, nothing emitted.
-        cl.ingest(&PcmFrame { samples: vec![0.1; 1920] }, false, &tx);
+        cl.ingest(
+            &PcmFrame {
+                samples: vec![0.1; 1920],
+            },
+            false,
+            &tx,
+        );
         assert!(rx.try_recv().is_err(), "no packet while idle");
 
         // Peer arrives; next frame encodes and resumes at the advanced pts.
-        cl.ingest(&PcmFrame { samples: vec![0.1; 1920] }, true, &tx);
+        cl.ingest(
+            &PcmFrame {
+                samples: vec![0.1; 1920],
+            },
+            true,
+            &tx,
+        );
         let pkt = rx.try_recv().expect("packet after peer joins");
         assert_eq!(pkt.pts_samples, 960, "pts advanced during idle frames");
     }
@@ -403,11 +437,23 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(4);
 
         // All-zero frame is skipped.
-        cl.ingest(&PcmFrame { samples: vec![0.0; 1920] }, true, &tx);
+        cl.ingest(
+            &PcmFrame {
+                samples: vec![0.0; 1920],
+            },
+            true,
+            &tx,
+        );
         assert!(rx.try_recv().is_err(), "silent frame must be skipped");
 
         // Non-zero frame encodes; pts still advanced past the silent frame.
-        cl.ingest(&PcmFrame { samples: vec![0.5; 1920] }, true, &tx);
+        cl.ingest(
+            &PcmFrame {
+                samples: vec![0.5; 1920],
+            },
+            true,
+            &tx,
+        );
         let pkt = rx.try_recv().expect("packet for non-silent frame");
         assert_eq!(pkt.pts_samples, 960);
     }
@@ -417,11 +463,23 @@ mod tests {
         let mut cl = loop_48k_stereo();
         let (tx, mut rx) = mpsc::channel(4);
 
-        cl.ingest(&PcmFrame { samples: vec![0.1; 1000] }, true, &tx);
+        cl.ingest(
+            &PcmFrame {
+                samples: vec![0.1; 1000],
+            },
+            true,
+            &tx,
+        );
         assert!(rx.try_recv().is_err());
         cl.reset_buffer();
         // After reset, a fresh full frame starts cleanly at pts 0.
-        cl.ingest(&PcmFrame { samples: vec![0.1; 1920] }, true, &tx);
+        cl.ingest(
+            &PcmFrame {
+                samples: vec![0.1; 1920],
+            },
+            true,
+            &tx,
+        );
         let pkt = rx.try_recv().expect("packet after reset");
         assert_eq!(pkt.pts_samples, 0);
     }

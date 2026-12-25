@@ -18,7 +18,10 @@ struct ScriptedPcmSource {
 impl ScriptedPcmSource {
     fn new(frames: Vec<Vec<f32>>) -> Self {
         Self {
-            frames: frames.into_iter().map(|samples| PcmFrame { samples }).collect(),
+            frames: frames
+                .into_iter()
+                .map(|samples| PcmFrame { samples })
+                .collect(),
         }
     }
 }
@@ -54,8 +57,8 @@ fn scripted_source_feeds_capture_loop_identically() {
     use opus::{Application, Channels, Encoder};
 
     let frame_size = 960usize; // 48kHz * 20ms
-    let encoder = Encoder::new(48_000, Channels::Stereo, Application::LowDelay)
-        .expect("opus encoder");
+    let encoder =
+        Encoder::new(48_000, Channels::Stereo, Application::LowDelay).expect("opus encoder");
     let mut cl = CaptureLoop::new(encoder, frame_size, frame_size * 2, false, vec![0u8; 4000]);
 
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);

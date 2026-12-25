@@ -97,7 +97,10 @@ async fn two_endpoints_negotiate_and_connect_over_loopback() {
 
     // Hand the answer back to the offerer.
     let answer = SdpAnswer::from_sdp_string(&answer_sdp).expect("parse answer");
-    offerer.sdp_api().accept_answer(pending, answer).expect("accept answer");
+    offerer
+        .sdp_api()
+        .accept_answer(pending, answer)
+        .expect("accept answer");
 
     let session_addr = session.local_candidate_addrs()[0];
 
@@ -170,7 +173,10 @@ async fn session_accepts_video_push_after_loopback_connect() {
         .await
         .expect("create session");
     let answer = SdpAnswer::from_sdp_string(&answer_sdp).expect("parse answer");
-    offerer.sdp_api().accept_answer(pending, answer).expect("accept answer");
+    offerer
+        .sdp_api()
+        .accept_answer(pending, answer)
+        .expect("accept answer");
     let session_addr = session.local_candidate_addrs()[0];
 
     let session = Arc::new(tokio::sync::Mutex::new(session));
@@ -207,9 +213,7 @@ async fn session_accepts_video_push_after_loopback_connect() {
 
         // Once connected, push frames continuously. The drive task counts how
         // many succeeded; we stop as soon as a handful have landed.
-        if connected
-            && push_successes.load(std::sync::atomic::Ordering::Relaxed) < 5
-        {
+        if connected && push_successes.load(std::sync::atomic::Ordering::Relaxed) < 5 {
             let frame = EncodedFrame {
                 data: Bytes::from_static(&[0x00, 0x00, 0x00, 0x01, 0x65, 0x88]),
                 pts_ms: 0,

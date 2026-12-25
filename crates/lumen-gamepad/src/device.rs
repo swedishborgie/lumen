@@ -37,7 +37,12 @@ pub(crate) struct GamepadDevice {
 }
 
 impl VirtualGamepadBackend for GamepadDevice {
-    fn send_button(&mut self, button_idx: u8, pressed: bool, value: f32) -> Result<(), GamepadError> {
+    fn send_button(
+        &mut self,
+        button_idx: u8,
+        pressed: bool,
+        value: f32,
+    ) -> Result<(), GamepadError> {
         GamepadDevice::send_button(self, button_idx, pressed, value)
     }
     fn send_axis(&mut self, axis_idx: u8, value: f32) -> Result<(), GamepadError> {

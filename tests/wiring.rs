@@ -58,15 +58,22 @@ async fn capabilities_updater_propagates_watch_changes() {
     // Change the codec; the updater should reflect it.
     codec_tx.send("av1".to_string()).unwrap();
     assert!(
-        wait_until(|| std::future::ready(capabilities_rx.borrow().current_codec == "av1"), TIMEOUT)
-            .await,
+        wait_until(
+            || std::future::ready(capabilities_rx.borrow().current_codec == "av1"),
+            TIMEOUT
+        )
+        .await,
         "codec change should propagate to capabilities"
     );
 
     // Change the fps too.
     fps_tx.send(60.0).unwrap();
     assert!(
-        wait_until(|| std::future::ready(capabilities_rx.borrow().fps == 60.0), TIMEOUT).await,
+        wait_until(
+            || std::future::ready(capabilities_rx.borrow().fps == 60.0),
+            TIMEOUT
+        )
+        .await,
         "fps change should propagate to capabilities"
     );
 }
@@ -106,7 +113,11 @@ async fn resize_coordinator_forwards_and_sets_keyframe_flag() {
 
     // The keyframe flag is raised.
     assert!(
-        wait_until(|| std::future::ready(keyframe_flag.load(Ordering::Relaxed)), TIMEOUT).await,
+        wait_until(
+            || std::future::ready(keyframe_flag.load(Ordering::Relaxed)),
+            TIMEOUT
+        )
+        .await,
         "resize should raise the keyframe flag"
     );
 }
@@ -177,8 +188,7 @@ async fn input_forwarder_routes_gamepad_events() {
     })
     .expect("compositor constructor is channel-only");
     let compositor_tx = compositor.input_sender();
-    let (gamepad_tx, mut gamepad_rx) =
-        tokio::sync::mpsc::channel::<lumen_gamepad::GamepadEvent>(8);
+    let (gamepad_tx, mut gamepad_rx) = tokio::sync::mpsc::channel::<lumen_gamepad::GamepadEvent>(8);
     let (input_tx, input_rx) = tokio::sync::mpsc::channel::<lumen_compositor::InputEvent>(16);
 
     tasks::spawn_input_forwarder(input_rx, compositor_tx, gamepad_tx);
@@ -299,7 +309,10 @@ async fn encoder_gate_and_keyframe_contract() {
 
 fn captured_frame(w: u32, h: u32, pts: u64) -> lumen_compositor::CapturedFrame {
     lumen_compositor::CapturedFrame {
-        rgba_buffer: Some(bytes::Bytes::from(vec![0u8; (w as usize) * (h as usize) * 4])),
+        rgba_buffer: Some(bytes::Bytes::from(vec![
+            0u8;
+            (w as usize) * (h as usize) * 4
+        ])),
         dmabuf: None,
         drm_modifier: 0,
         width: w,

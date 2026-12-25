@@ -379,6 +379,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn build_app_basic_auth_challenges_unauthenticated_request() {
+        // PAM backs credential verification, so we can't assert a *valid*
+        // login here; but the Basic branch of build_app must still install the
+        // middleware and answer an unauthenticated request with a 401 + realm
+        // challenge (matching the bearer/no-auth routing tests).
+        let server = WebServer::new(test_web_config(AuthConfig::Basic));
+        let signaling_router = Router::new();
+        let public_router = Router::new();
+        let app = server
+            .build_app(signaling_router, public_router)
+            .await
+            .unwrap();
+
+        use tower::ServiceExt;
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+        assert!(
+            resp.headers()
+                .contains_key(axum::http::header::WWW_AUTHENTICATE),
+            "Basic auth must send a WWW-Authenticate challenge"
+        );
+    }
+
+    #[tokio::test]
     async fn build_app_bearer_auth_accepts_valid_token() {
         let server = WebServer::new(test_web_config(AuthConfig::Bearer {
             token: "secret".into(),

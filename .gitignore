@@ -6,5 +6,6 @@ secret.env
 *.profraw
 .idea/
 
-# Node tooling (lint only — web/ itself ships without node_modules)
+# Node tooling (lint/coverage only — web/ itself ships without node_modules)
 /node_modules/
+/coverage/

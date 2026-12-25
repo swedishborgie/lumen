@@ -126,19 +126,11 @@ jobs:
 
       # Glob, not the bare directory: `node --test tests/` resolves "tests"
       # as a module entry point and fails with MODULE_NOT_FOUND.
-      # NODE_V8_COVERAGE makes Node dump per-module coverage JSON; the helper
-      # converts it to lcov (shipped web/ sources only — no tests, scripts,
-      # or fixtures) for the Codecov upload below.
+      # c8 wraps the run with V8 coverage and emits lcov for Codecov; --include
+      # scopes the report to shipped browser-client sources (web/**/*.mjs) —
+      # tests, scripts, and fixtures are excluded.
       - name: Run web tests with coverage
-        env:
-          NODE_V8_COVERAGE: ${{ runner.temp }}/v8-coverage
-        run: node --test 'tests/*.test.mjs'
-
-      - name: Convert V8 coverage to lcov
-        run: |
-          mkdir -p coverage
-          node scripts/v8-to-lcov.mjs "$NODE_V8_COVERAGE" > coverage/lcov.info
-          echo "codecov js records: $(grep -c '^SF:' coverage/lcov.info)"
+        run: npm run coverage:web
 
       - name: Upload browser-client coverage to Codecov
         uses: codecov/codecov-action@v5

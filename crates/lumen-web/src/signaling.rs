@@ -308,42 +308,29 @@ async fn handle_socket(mut socket: WebSocket, state: SignalingState) {
                     }
                     ClientMessage::RequestSettings { codec, fps } => {
                         let caps = state.capabilities_rx.borrow().clone();
-                        let mut applied_codec = caps.current_codec.clone();
-                        let mut applied_fps = caps.fps;
-                        let mut err: Option<String> = None;
-
-                        if let Some(ref c) = codec {
-                            if caps.supported_codecs.contains(c) {
-                                let _ = state.codec_tx.send(c.clone());
-                                applied_codec = c.clone();
-                            } else {
-                                err = Some(format!(
-                                    "Unsupported codec '{}'; supported: {}",
-                                    c,
-                                    caps.supported_codecs.join(", ")
-                                ));
+                        match resolve_settings_request(
+                            codec.as_deref(),
+                            fps,
+                            &caps,
+                            state.desktop_viewer.is_some(),
+                        ) {
+                            SettingsOutcome::Applied {
+                                codec,
+                                fps,
+                                codec_requested,
+                            } => {
+                                if let Some(ref c) = codec_requested {
+                                    let _ = state.codec_tx.send(c.clone());
+                                }
+                                let _ = state.fps_tx.send(fps);
+                                let resp = ServerMessage::SettingsApplied { codec, fps };
+                                let _ = socket
+                                    .send(Message::Text(serde_json::to_string(&resp).unwrap().into()))
+                                    .await;
                             }
-                        }
-                        if let Some(f) = fps {
-                            let max = if state.desktop_viewer.is_some() { 60.0 } else { 240.0 };
-                            if f >= 1.0 && f <= max {
-                                let _ = state.fps_tx.send(f);
-                                applied_fps = f;
-                            } else {
-                                err = Some(format!("FPS must be between 1 and {max}, got {f}"));
+                            SettingsOutcome::Rejected(message) => {
+                                send_error(&mut socket, &message).await;
                             }
-                        }
-
-                        if let Some(msg) = err {
-                            send_error(&mut socket, &msg).await;
-                        } else {
-                            let resp = ServerMessage::SettingsApplied {
-                                codec: applied_codec,
-                                fps: applied_fps,
-                            };
-                            let _ = socket
-                                .send(Message::Text(serde_json::to_string(&resp).unwrap().into()))
-                                .await;
                         }
                     }
                 }
@@ -504,6 +491,71 @@ pub(crate) fn is_valid_resize(width: u32, height: u32) -> bool {
         && height <= MAX_RESOLUTION_EDGE
 }
 
+/// Outcome of validating a browser `RequestSettings` message against the
+/// server's current capabilities.
+#[derive(Debug, PartialEq)]
+pub(crate) enum SettingsOutcome {
+    /// Both requested values were accepted. `codec`/`fps` are the effective
+    /// values to report back; `codec_requested` is `Some` only when the client
+    /// actually asked to switch codec (so the caller knows whether to push it
+    /// to the encoder).
+    Applied {
+        codec: String,
+        fps: f64,
+        codec_requested: Option<String>,
+    },
+    /// At least one value was rejected; carries a browser-facing message.
+    Rejected(String),
+}
+
+/// Validate a `RequestSettings { codec, fps }` against `caps`.
+///
+/// Pure decision logic extracted from the signaling WebSocket loop so it can be
+/// unit-tested without a live connection. The caller is responsible for the
+/// side effects (sending the accepted codec/fps to the encoder) when the result
+/// is [`SettingsOutcome::Applied`].
+///
+/// `desktop_viewer` tightens the FPS ceiling: a streamed remote desktop caps at
+/// 60 FPS, while a local nested compositor may run up to 240.
+pub(crate) fn resolve_settings_request(
+    codec: Option<&str>,
+    fps: Option<f64>,
+    caps: &crate::types::ServerCapabilities,
+    desktop_viewer: bool,
+) -> SettingsOutcome {
+    let mut applied_codec = caps.current_codec.clone();
+    let mut applied_fps = caps.fps;
+    let mut err: Option<String> = None;
+
+    if let Some(c) = codec {
+        if caps.supported_codecs.iter().any(|s| s == c) {
+            applied_codec = c.to_string();
+        } else {
+            err = Some(format!(
+                "Unsupported codec '{c}'; supported: {}",
+                caps.supported_codecs.join(", ")
+            ));
+        }
+    }
+    if let Some(f) = fps {
+        let max = if desktop_viewer { 60.0 } else { 240.0 };
+        if f >= 1.0 && f <= max {
+            applied_fps = f;
+        } else {
+            err = Some(format!("FPS must be between 1 and {max}, got {f}"));
+        }
+    }
+
+    match err {
+        Some(message) => SettingsOutcome::Rejected(message),
+        None => SettingsOutcome::Applied {
+            codec: applied_codec,
+            fps: applied_fps,
+            codec_requested: codec.map(str::to_string),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -536,6 +588,107 @@ mod tests {
         assert!(!is_valid_resize(4097, 1080));
         assert!(!is_valid_resize(1920, 8192));
         assert!(is_valid_resize(4096, 4096)); // boundary is accepted
+    }
+
+    fn caps() -> crate::types::ServerCapabilities {
+        crate::types::ServerCapabilities {
+            supported_codecs: vec!["h264".into(), "vp9".into()],
+            current_codec: "h264".into(),
+            fps: 30.0,
+        }
+    }
+
+    #[test]
+    fn settings_request_accepts_supported_codec_and_fps() {
+        let out = resolve_settings_request(Some("vp9"), Some(60.0), &caps(), false);
+        assert_eq!(
+            out,
+            SettingsOutcome::Applied {
+                codec: "vp9".into(),
+                fps: 60.0,
+                codec_requested: Some("vp9".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn settings_request_rejects_unsupported_codec() {
+        let out = resolve_settings_request(Some("av1"), None, &caps(), false);
+        match out {
+            SettingsOutcome::Rejected(msg) => {
+                assert!(msg.contains("av1"), "message names the codec: {msg}");
+                assert!(
+                    msg.contains("h264"),
+                    "message lists supported codecs: {msg}"
+                );
+            }
+            other => panic!("expected Rejected, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn settings_request_rejects_out_of_range_fps() {
+        // Below minimum.
+        assert!(matches!(
+            resolve_settings_request(None, Some(0.5), &caps(), false),
+            SettingsOutcome::Rejected(_)
+        ));
+        // Above the local (non-desktop) ceiling of 240.
+        assert!(matches!(
+            resolve_settings_request(None, Some(241.0), &caps(), false),
+            SettingsOutcome::Rejected(_)
+        ));
+        // Boundaries are accepted.
+        assert!(matches!(
+            resolve_settings_request(None, Some(1.0), &caps(), false),
+            SettingsOutcome::Applied { .. }
+        ));
+        assert!(matches!(
+            resolve_settings_request(None, Some(240.0), &caps(), false),
+            SettingsOutcome::Applied { .. }
+        ));
+    }
+
+    #[test]
+    fn settings_request_desktop_viewer_caps_fps_at_60() {
+        // 120 FPS is fine locally but rejected for a streamed desktop viewer.
+        assert!(matches!(
+            resolve_settings_request(None, Some(120.0), &caps(), false),
+            SettingsOutcome::Applied { .. }
+        ));
+        let out = resolve_settings_request(None, Some(120.0), &caps(), true);
+        match out {
+            SettingsOutcome::Rejected(msg) => assert!(msg.contains("60"), "{msg}"),
+            other => panic!("expected Rejected under desktop viewer, got {other:?}"),
+        }
+        // 60 is the accepted ceiling for a desktop viewer.
+        assert!(matches!(
+            resolve_settings_request(None, Some(60.0), &caps(), true),
+            SettingsOutcome::Applied { fps: 60.0, .. }
+        ));
+    }
+
+    #[test]
+    fn settings_request_no_fields_keeps_current_values() {
+        // Neither codec nor fps requested → report current capabilities, and
+        // codec_requested is None so the encoder is not poked.
+        let out = resolve_settings_request(None, None, &caps(), false);
+        assert_eq!(
+            out,
+            SettingsOutcome::Applied {
+                codec: "h264".into(),
+                fps: 30.0,
+                codec_requested: None,
+            }
+        );
+    }
+
+    #[test]
+    fn settings_request_reports_error_when_both_invalid() {
+        // Codec error is recorded first; fps error overwrites it (last wins),
+        // matching the original inline behavior. Either way it's Rejected.
+        let out = resolve_settings_request(Some("av1"), Some(0.0), &caps(), false);
+        assert!(matches!(out, SettingsOutcome::Rejected(_)));
     }
 
     #[test]

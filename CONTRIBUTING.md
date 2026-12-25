@@ -108,9 +108,10 @@ Run `npm ci && npm run lint` before pushing browser-client changes — CI lints
   CI runs them on Rust changes — see [the testing guide](./docs/for-developers.md#tests)
   for setup. Behavior changes to media/input/clipboard paths need an e2e case.
 - **Coverage** is tracked on `main` via Codecov with a regression gate
-  (~37% region coverage, merged unit + daemon-e2e profiles). New untested code
-  will show up there; PRs that add significant logic without tests may be asked
-  to add some.
+  (~37% region coverage, merged unit + daemon-e2e profiles). The browser
+  client's Node test suite reports separately under the `js` flag. New untested
+  code will show up in either; PRs that add significant logic without tests may
+  be asked to add some.
 
 ## Commit and PR conventions
 

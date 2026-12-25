@@ -64,17 +64,17 @@ export default [
     },
   },
 
-  // Node-side tests (`tests/*.test.mjs`). They run under `node --test`, so
-  // browser globals are absent unless a test explicitly stubs them.
+  // Node-side code (`tests/**/*.mjs`, `scripts/*.mjs`). They run under Node,
+  // so browser globals are absent unless explicitly stubbed.
   {
-    files: ['tests/**/*.mjs'],
+    files: ['tests/**/*.mjs', 'scripts/**/*.mjs'],
     languageOptions: {
       ecmaVersion: 2024,
       sourceType: 'module',
       globals: globals.node,
     },
     rules: {
-      'no-console': 'off', // tests print diagnostics freely
+      'no-console': 'off', // tests print diagnostics freely; scripts report progress
     },
   },
 

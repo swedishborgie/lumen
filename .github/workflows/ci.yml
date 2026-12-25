@@ -126,8 +126,28 @@ jobs:
 
       # Glob, not the bare directory: `node --test tests/` resolves "tests"
       # as a module entry point and fails with MODULE_NOT_FOUND.
-      - name: Run web tests
+      # NODE_V8_COVERAGE makes Node dump per-module coverage JSON; the helper
+      # converts it to lcov (shipped web/ sources only — no tests, scripts,
+      # or fixtures) for the Codecov upload below.
+      - name: Run web tests with coverage
+        env:
+          NODE_V8_COVERAGE: ${{ runner.temp }}/v8-coverage
         run: node --test 'tests/*.test.mjs'
+
+      - name: Convert V8 coverage to lcov
+        run: |
+          mkdir -p coverage
+          node scripts/v8-to-lcov.mjs "$NODE_V8_COVERAGE" > coverage/lcov.info
+          echo "codecov js records: $(grep -c '^SF:' coverage/lcov.info)"
+
+      - name: Upload browser-client coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          slug: swedishborgie/lumen
+          files: coverage/lcov.info
+          flags: js
+          fail_ci_if_error: false
 
   # ─────────────────────────────────────────────────────────────────────────────
   # Supply-chain gate: cargo-deny advisories, licenses, source pins, and bans

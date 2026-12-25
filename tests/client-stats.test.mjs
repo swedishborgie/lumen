@@ -99,13 +99,40 @@ test('KEY_MAP has no duplicate scancode values', () => {
 
 test('KEY_MAP values are valid evdev keyboard scancodes (u8 range)', () => {
   // The compositor injects Keycode::from(scancode + 8); anything outside the
-  // u8 evdev range silently wraps or misfires. 364 (BrowserFavorites) is a
-  // known bug — tracked separately; excluded here so this suite stays green.
-  const KNOWN_BAD = new Set(['BrowserFavorites']);
+  // u8 evdev range silently wraps or misfires. (BrowserFavorites used to be
+  // 364 — fixed to KEY_BOOKMARKS=156; this test now guards the whole table.)
   for (const [code, scancode] of Object.entries(KEY_MAP)) {
-    if (KNOWN_BAD.has(code)) continue;
     assert.ok(Number.isInteger(scancode), `${code}: scancode must be an integer`);
     assert.ok(scancode >= 1 && scancode <= 255, `${code}: scancode ${scancode} out of evdev range`);
+  }
+});
+
+test('KEY_MAP matches linux/input-event-codes.h for representative keys', () => {
+  // Spot-check against the kernel header (KEY_* defines). Covers the tricky
+  // names whose DOM code ≠ evdev name, plus positional families.
+  const expected = {
+    Escape: 1,          // KEY_ESC
+    Backquote: 41,      // KEY_GRAVE
+    NumpadMultiply: 55, // KEY_KPASTERISK
+    NumpadEnter: 96,    // KEY_KPENTER
+    PrintScreen: 99,    // KEY_SYSRQ
+    IntlBackslash: 86,  // KEY_102ND
+    Lang1: 122,         // KEY_HANGEUL
+    Lang2: 123,         // KEY_HANJA
+    AudioVolumeMute: 113, // KEY_MUTE
+    MediaPlayPause: 164,        // KEY_PLAYPAUSE
+    MediaTrackNext: 163,        // KEY_NEXTSONG
+    MediaSelect: 226,           // KEY_MEDIA
+    BrowserBack: 158,           // KEY_BACK
+    BrowserFavorites: 156,      // KEY_BOOKMARKS (was 364 — out of u8 range)
+    BrowserSearch: 217,         // KEY_SEARCH
+    LaunchMail: 155,            // KEY_MAIL
+    Eject: 161,                 // KEY_EJECTCD
+    F13: 183, F24: 194,
+    KeyA: 30, KeyZ: 44, Digit0: 11, F1: 59, F12: 88,
+  };
+  for (const [code, scancode] of Object.entries(expected)) {
+    assert.equal(KEY_MAP[code], scancode, `${code} should be evdev scancode ${scancode}`);
   }
 });
 

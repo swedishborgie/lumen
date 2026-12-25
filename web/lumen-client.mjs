@@ -29,7 +29,10 @@ export function peerConnectionConfig(cfg) {
 }
 
 // Maps DOM KeyboardEvent.code (physical key, locale-independent) →
-// Linux evdev scancode.  The compositor adds +8 to convert to XKB keycodes.
+// Linux evdev scancode (KEY_* values from linux/input-event-codes.h).
+// The compositor adds +8 to convert to XKB keycodes.  Scancodes must stay in
+// 1..255: the compositor stores them as u32 but XKB keycodes are u8-sized in
+// practice, and out-of-range values silently misfire.
 export const KEY_MAP = {
   // Escape / top row
   Escape:1,Backquote:41,Digit1:2,Digit2:3,Digit3:4,Digit4:5,Digit5:6,
@@ -78,7 +81,7 @@ export const KEY_MAP = {
   MediaTrackNext:163,MediaTrackPrevious:165,MediaSelect:226,
   // Browser navigation
   BrowserBack:158,BrowserForward:159,BrowserRefresh:173,BrowserStop:128,
-  BrowserSearch:217,BrowserFavorites:364,BrowserHome:172,
+  BrowserSearch:217,BrowserFavorites:156,BrowserHome:172,
   // Launch shortcuts
   LaunchMail:155,LaunchApp1:148,LaunchApp2:149,
   // System

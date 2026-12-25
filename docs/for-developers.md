@@ -259,6 +259,22 @@ merge/report step (`llvm-profdata merge` + `llvm-cov report` over both the
 instrumented binaries and the test harnesses); the same recipe is in
 docs for reference if you want a local combined report.
 
+### Browser-client coverage (JS)
+
+The `web` CI job runs the Node test suite under `NODE_V8_COVERAGE` and converts
+the raw V8 dumps to lcov with `scripts/v8-to-lcov.mjs` (no dependencies), then
+uploads to Codecov under the `js` flag. To reproduce locally:
+
+```bash
+NODE_V8_COVERAGE=/tmp/v8-coverage node --test 'tests/*.test.mjs'
+node scripts/v8-to-lcov.mjs /tmp/v8-coverage > coverage.info
+```
+
+The report covers shipped browser-client sources only (`web/**/*.mjs`);
+tests, utility scripts, and fixtures are excluded. Line granularity is
+approximate — V8 reports function ranges, not lines — so treat it as a
+directional signal, not a gate.
+
 ---
 
 ## Workspace Structure

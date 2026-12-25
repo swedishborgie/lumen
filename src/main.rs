@@ -4,13 +4,13 @@ use anyhow::Result;
 use clap::Parser;
 use tokio::sync::{broadcast, Mutex};
 
-mod cli;
-mod hardware;
-mod hyprland;
-mod launch;
-mod logging;
-mod tasks;
-mod turn;
+use lumen::cli;
+use lumen::hardware;
+use lumen::hyprland;
+use lumen::launch;
+use lumen::logging;
+use lumen::tasks;
+use lumen::turn;
 
 use launch::{kill_session, ChildRef};
 

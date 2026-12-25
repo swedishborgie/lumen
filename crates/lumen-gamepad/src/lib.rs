@@ -26,6 +26,25 @@ use tracing::{debug, info, trace, warn};
 
 use device::GamepadDevice;
 
+/// Backend abstraction for a virtual gamepad device.
+///
+/// The production backend is [`GamepadDevice`] (uinput-backed). Tests can
+/// substitute a fake that records emitted events without touching `/dev/uinput`,
+/// which lets [`GamepadManager`]'s routing logic be exercised end-to-end.
+pub trait VirtualGamepadBackend: Send {
+    /// Emit a button event for the given raw browser button index.
+    fn send_button(
+        &mut self,
+        button_idx: u8,
+        pressed: bool,
+        value: f32,
+    ) -> Result<(), GamepadError>;
+    /// Emit an axis movement event for the given raw browser axis index.
+    fn send_axis(&mut self, axis_idx: u8, value: f32) -> Result<(), GamepadError>;
+    /// Poll pending force-feedback play events (non-blocking).
+    fn poll_ff_events(&mut self) -> Vec<HapticCommand>;
+}
+
 /// Maximum number of simultaneously connected virtual gamepads.
 pub const MAX_GAMEPADS: u8 = 4;
 
@@ -145,7 +164,7 @@ pub struct HapticCommand {
 ///
 /// This type is `!Send`; run it inside [`tokio::task::spawn_blocking`].
 pub struct GamepadManager {
-    devices: HashMap<u8, GamepadDevice>,
+    devices: HashMap<u8, Box<dyn VirtualGamepadBackend>>,
 }
 
 impl GamepadManager {
@@ -224,8 +243,18 @@ impl GamepadManager {
         let n_axes = axes.len();
         let device = GamepadDevice::new(&device_name, buttons, axes)?;
         info!("gamepad {index}: virtual device created (mapping={mapping:?}, {n_buttons} buttons, {n_axes} axes)");
-        self.devices.insert(index, device);
+        self.devices.insert(index, Box::new(device));
         Ok(())
+    }
+
+    /// Insert a pre-built backend for the given index, bypassing uinput.
+    ///
+    /// Intended for tests: lets [`GamepadManager`]'s button/axis routing and
+    /// haptic polling be exercised without `/dev/uinput`. Production code uses
+    /// [`GamepadEvent::Connected`] which builds a real [`GamepadDevice`].
+    #[doc(hidden)]
+    pub fn insert_backend_for_test(&mut self, index: u8, backend: Box<dyn VirtualGamepadBackend>) {
+        self.devices.insert(index, backend);
     }
 
     fn disconnect(&mut self, index: u8) -> Result<(), GamepadError> {
@@ -393,5 +422,115 @@ mod manager_tests {
     fn poll_haptic_commands_empty_when_no_devices() {
         let mut mgr = GamepadManager::new();
         assert!(mgr.poll_haptic_commands().is_empty());
+    }
+
+    // ── Backend-injection tests (no uinput required) ────────────────────────
+
+    /// Shared recorder handle: the manager owns one end, tests keep the other
+    /// to assert what was routed.
+    #[derive(Default)]
+    struct RecordedEvents {
+        buttons: Vec<(u8, bool, f32)>,
+        axes: Vec<(u8, f32)>,
+    }
+
+    /// A [`VirtualGamepadBackend`] that records events into a shared recorder.
+    struct SharedBackend(std::sync::Arc<std::sync::Mutex<RecordedEvents>>);
+
+    impl VirtualGamepadBackend for SharedBackend {
+        fn send_button(&mut self, b: u8, p: bool, v: f32) -> Result<(), GamepadError> {
+            self.0.lock().unwrap().buttons.push((b, p, v));
+            Ok(())
+        }
+        fn send_axis(&mut self, a: u8, v: f32) -> Result<(), GamepadError> {
+            self.0.lock().unwrap().axes.push((a, v));
+            Ok(())
+        }
+        fn poll_ff_events(&mut self) -> Vec<HapticCommand> {
+            Vec::new()
+        }
+    }
+
+    fn shared_backend() -> (
+        std::sync::Arc<std::sync::Mutex<RecordedEvents>>,
+        Box<dyn VirtualGamepadBackend>,
+    ) {
+        let recorder = std::sync::Arc::new(std::sync::Mutex::new(RecordedEvents::default()));
+        (recorder.clone(), Box::new(SharedBackend(recorder)))
+    }
+
+    #[test]
+    fn button_event_is_routed_to_matching_backend() {
+        let mut mgr = GamepadManager::new();
+        let (recorder, backend) = shared_backend();
+        mgr.insert_backend_for_test(1, backend);
+
+        mgr.handle_event(GamepadEvent::Button {
+            index: 1,
+            button: 3,
+            value: 0.75,
+            pressed: true,
+        });
+
+        let rec = recorder.lock().unwrap();
+        assert_eq!(rec.buttons, vec![(3, true, 0.75)]);
+    }
+
+    #[test]
+    fn axis_event_is_routed_to_matching_backend() {
+        let mut mgr = GamepadManager::new();
+        let (recorder, backend) = shared_backend();
+        mgr.insert_backend_for_test(0, backend);
+
+        mgr.handle_event(GamepadEvent::Axis {
+            index: 0,
+            axis: 2,
+            value: -0.5,
+        });
+
+        let rec = recorder.lock().unwrap();
+        assert_eq!(rec.axes, vec![(2, -0.5)]);
+    }
+
+    #[test]
+    fn events_for_other_indices_do_not_reach_backend() {
+        let mut mgr = GamepadManager::new();
+        let (recorder, backend) = shared_backend();
+        mgr.insert_backend_for_test(0, backend);
+
+        // Button aimed at index 1 (no backend) must not reach index 0's device.
+        mgr.handle_event(GamepadEvent::Button {
+            index: 1,
+            button: 0,
+            value: 1.0,
+            pressed: true,
+        });
+
+        let rec = recorder.lock().unwrap();
+        assert!(
+            rec.buttons.is_empty(),
+            "event for unknown index leaked to backend"
+        );
+    }
+
+    #[test]
+    fn disconnect_removes_backend_and_stops_routing() {
+        let mut mgr = GamepadManager::new();
+        let (recorder, backend) = shared_backend();
+        mgr.insert_backend_for_test(0, backend);
+
+        mgr.handle_event(GamepadEvent::Disconnected { index: 0 });
+        mgr.handle_event(GamepadEvent::Button {
+            index: 0,
+            button: 0,
+            value: 1.0,
+            pressed: true,
+        });
+
+        let rec = recorder.lock().unwrap();
+        assert!(
+            rec.buttons.is_empty(),
+            "backend should be gone after disconnect"
+        );
     }
 }

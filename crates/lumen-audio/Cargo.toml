@@ -5,6 +5,12 @@ publish = false
 edition = "2021"
 license = "MIT"
 
+[dev-dependencies]
+# Used by the scripted-source integration test to build an Opus encoder and
+# drive the capture loop without PipeWire.
+opus  = "0.4"
+tokio = { workspace = true }
+
 [dependencies]
 # PipeWire
 pipewire = "0.10"

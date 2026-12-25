@@ -161,6 +161,56 @@ pub fn probe_nvenc(config: &EncoderConfig) -> bool {
 ///   2. VA-API — when `config.render_node` is a non-empty path.
 ///   3. x264   — always available software fallback (H264 only).
 pub fn create_encoder(config: &EncoderConfig) -> Result<Box<dyn VideoEncoder>> {
+    create_encoder_with(config, &real_encoder_factory)
+}
+
+/// Which hardware/software backend an encoder constructor should build.
+#[derive(Clone, Copy)]
+pub enum EncoderBackend {
+    /// NVENC (only reachable when the `nvenc` feature is enabled).
+    #[cfg(feature = "nvenc")]
+    Nvenc,
+    /// VA-API on the configured render node.
+    Vaapi,
+    /// x264 software encoder (always available).
+    Software,
+}
+
+/// A factory that constructs a concrete [`VideoEncoder`] for a given backend
+/// and config. Returning `Err` signals "this backend is unavailable", which
+/// drives the fallback chain in [`create_encoder_with`].
+pub type EncoderFactory<'a> =
+    &'a dyn Fn(&EncoderConfig, EncoderBackend) -> Result<Box<dyn VideoEncoder>>;
+
+/// The production factory: delegates to the real hardware/software encoders.
+fn real_encoder_factory(
+    config: &EncoderConfig,
+    backend: EncoderBackend,
+) -> Result<Box<dyn VideoEncoder>> {
+    match backend {
+        #[cfg(feature = "nvenc")]
+        EncoderBackend::Nvenc => Ok(Box::new(crate::nvenc::NvencEncoder::new(config)?)),
+        EncoderBackend::Vaapi => Ok(Box::new(crate::vaapi::VaapiEncoder::new(config)?)),
+        EncoderBackend::Software => Ok(Box::new(crate::software::SoftwareEncoder::new(
+            config.width,
+            config.height,
+            config.fps,
+            config.bitrate_kbps,
+            config.max_bitrate_kbps,
+        )?)),
+    }
+}
+
+/// Encoder construction with an injectable backend factory.
+///
+/// This is the testable core of [`create_encoder`]: the fallback decision tree
+/// (NVENC → VA-API preferred codec → VA-API H264 → x264) is identical, but the
+/// actual encoder constructors are supplied by `factory`, so tests can simulate
+/// any combination of backend availability without hardware.
+pub fn create_encoder_with(
+    config: &EncoderConfig,
+    factory: EncoderFactory<'_>,
+) -> Result<Box<dyn VideoEncoder>> {
     // NVENC path: only when feature is enabled and a CUDA device is configured.
     #[cfg(feature = "nvenc")]
     if config
@@ -169,10 +219,10 @@ pub fn create_encoder(config: &EncoderConfig) -> Result<Box<dyn VideoEncoder>> {
         .map(|d| !d.is_empty())
         .unwrap_or(false)
     {
-        match crate::nvenc::NvencEncoder::new(config) {
+        match factory(config, EncoderBackend::Nvenc) {
             Ok(enc) => {
                 tracing::info!("Using NVENC hardware encoder");
-                return Ok(Box::new(enc));
+                return Ok(enc);
             }
             Err(e) => {
                 tracing::warn!("NVENC encoder unavailable ({}), trying VA-API / x264", e);
@@ -187,10 +237,10 @@ pub fn create_encoder(config: &EncoderConfig) -> Result<Box<dyn VideoEncoder>> {
         .map(|p| !p.as_os_str().is_empty())
         .unwrap_or(false)
     {
-        match crate::vaapi::VaapiEncoder::new(config) {
+        match factory(config, EncoderBackend::Vaapi) {
             Ok(enc) => {
                 tracing::info!("Using VA-API hardware encoder ({})", config.codec);
-                return Ok(Box::new(enc));
+                return Ok(enc);
             }
             Err(e) => {
                 tracing::warn!("VA-API encoder unavailable for {} ({})", config.codec, e);
@@ -198,10 +248,10 @@ pub fn create_encoder(config: &EncoderConfig) -> Result<Box<dyn VideoEncoder>> {
                 if config.codec != VideoCodec::H264 {
                     let mut fallback = config.clone();
                     fallback.codec = VideoCodec::H264;
-                    match crate::vaapi::VaapiEncoder::new(&fallback) {
+                    match factory(&fallback, EncoderBackend::Vaapi) {
                         Ok(enc) => {
                             tracing::info!("Falling back to VA-API H264 encoder");
-                            return Ok(Box::new(enc));
+                            return Ok(enc);
                         }
                         Err(e2) => {
                             tracing::warn!(
@@ -218,14 +268,7 @@ pub fn create_encoder(config: &EncoderConfig) -> Result<Box<dyn VideoEncoder>> {
     }
 
     tracing::info!("Using software x264 encoder");
-    let enc = crate::software::SoftwareEncoder::new(
-        config.width,
-        config.height,
-        config.fps,
-        config.bitrate_kbps,
-        config.max_bitrate_kbps,
-    )?;
-    Ok(Box::new(enc))
+    factory(config, EncoderBackend::Software)
 }
 
 #[cfg(test)]
@@ -254,5 +297,141 @@ mod tests {
         // The software encoder is a SoftwareEncoder; just verify it's usable.
         enc.request_keyframe();
         Ok(())
+    }
+
+    // ── Fallback decision-tree tests (injectable factory) ───────────────────
+
+    /// A no-op encoder used as a stand-in for any hardware backend in tests.
+    struct FakeEncoder;
+
+    impl VideoEncoder for FakeEncoder {
+        fn encode(&mut self, _frame: CapturedFrame) -> Result<Option<EncodedFrame>> {
+            Ok(None)
+        }
+        fn request_keyframe(&mut self) {}
+        fn update_bitrate(&mut self, _kbps: u32) {}
+        fn resize(&mut self, _width: u32, _height: u32) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Identifies which backend (and codec, for VA-API) the factory was asked
+    /// to construct, so tests can assert the exact fallback order.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum BackendCall {
+        #[cfg(feature = "nvenc")]
+        Nvenc,
+        Vaapi(VideoCodec),
+        Software,
+    }
+
+    fn vaapi_config(codec: VideoCodec) -> EncoderConfig {
+        EncoderConfig {
+            render_node: Some(PathBuf::from("/dev/dri/renderD128")),
+            codec,
+            ..EncoderConfig::default()
+        }
+    }
+
+    /// Build a factory that records every backend call and returns Ok/Err per
+    /// the `succeeds` predicate. The predicate receives the backend call so it
+    /// can fail selectively (e.g. only VA-API with a non-H264 codec).
+    fn recording_factory(
+        calls: std::rc::Rc<std::cell::RefCell<Vec<BackendCall>>>,
+        succeeds: impl Fn(&BackendCall) -> bool + 'static,
+    ) -> impl Fn(&EncoderConfig, EncoderBackend) -> Result<Box<dyn VideoEncoder>> {
+        // We can't return a closure that captures `calls` by reference with the
+        // right lifetime for `EncoderFactory`, so use an Rc-shared recorder and
+        // a concrete fn-like closure. The codec passed to Vaapi is recovered
+        // from the config argument at call time.
+        move |config: &EncoderConfig, backend: EncoderBackend| -> Result<Box<dyn VideoEncoder>> {
+            let call = match backend {
+                #[cfg(feature = "nvenc")]
+                EncoderBackend::Nvenc => BackendCall::Nvenc,
+                EncoderBackend::Vaapi => BackendCall::Vaapi(config.codec),
+                EncoderBackend::Software => BackendCall::Software,
+            };
+            calls.borrow_mut().push(call.clone());
+            if succeeds(&call) {
+                Ok(Box::new(FakeEncoder))
+            } else {
+                Err(anyhow::anyhow!("{:?} unavailable", call))
+            }
+        }
+    }
+
+    #[test]
+    fn fallback_uses_vaapi_when_available() {
+        let cfg = vaapi_config(VideoCodec::H264);
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let factory = recording_factory(calls.clone(), |_| true);
+
+        let enc = create_encoder_with(&cfg, &factory).expect("encoder");
+        drop(enc);
+
+        let calls = calls.borrow();
+        assert_eq!(calls.as_slice(), &[BackendCall::Vaapi(VideoCodec::H264)]);
+    }
+
+    #[test]
+    fn fallback_retries_vaapi_with_h264_then_software() {
+        // Preferred codec AV1 fails on VA-API; H264 retry also fails; x264 wins.
+        let cfg = vaapi_config(VideoCodec::Av1);
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let factory =
+            recording_factory(calls.clone(), |call| matches!(call, BackendCall::Software));
+
+        let enc = create_encoder_with(&cfg, &factory).expect("encoder");
+        drop(enc);
+
+        let calls = calls.borrow();
+        assert_eq!(
+            calls.as_slice(),
+            &[
+                BackendCall::Vaapi(VideoCodec::Av1),
+                BackendCall::Vaapi(VideoCodec::H264),
+                BackendCall::Software,
+            ]
+        );
+    }
+
+    #[test]
+    fn fallback_stops_at_vaapi_h264_when_it_succeeds() {
+        // Preferred AV1 fails; H264 retry succeeds → software never tried.
+        let cfg = vaapi_config(VideoCodec::Av1);
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let factory = recording_factory(calls.clone(), |call| {
+            !matches!(call, BackendCall::Vaapi(VideoCodec::Av1))
+        });
+
+        let enc = create_encoder_with(&cfg, &factory).expect("encoder");
+        drop(enc);
+
+        let calls = calls.borrow();
+        assert_eq!(
+            calls.as_slice(),
+            &[
+                BackendCall::Vaapi(VideoCodec::Av1),
+                BackendCall::Vaapi(VideoCodec::H264)
+            ]
+        );
+    }
+
+    #[test]
+    fn fallback_skips_vaapi_without_render_node() {
+        // Empty render node → straight to software, no VA-API attempt.
+        let cfg = EncoderConfig {
+            render_node: Some(PathBuf::from("")),
+            codec: VideoCodec::Av1,
+            ..EncoderConfig::default()
+        };
+        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let factory = recording_factory(calls.clone(), |_| true);
+
+        let enc = create_encoder_with(&cfg, &factory).expect("encoder");
+        drop(enc);
+
+        let calls = calls.borrow();
+        assert_eq!(calls.as_slice(), &[BackendCall::Software]);
     }
 }

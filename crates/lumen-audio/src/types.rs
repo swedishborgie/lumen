@@ -1,6 +1,16 @@
 use bytes::Bytes;
 use std::sync::{atomic::AtomicUsize, Arc};
 
+/// A single frame of raw PCM audio delivered by a [`PcmSource`](crate::source::PcmSource).
+///
+/// Samples are interleaved F32LE at the sample rate and channel count
+/// configured in [`AudioConfig`].
+#[derive(Debug, Clone)]
+pub struct PcmFrame {
+    /// Interleaved F32LE samples.
+    pub samples: Vec<f32>,
+}
+
 /// Configuration for the PipeWire audio capture and Opus encoder.
 #[derive(Debug, Clone)]
 pub struct AudioConfig {

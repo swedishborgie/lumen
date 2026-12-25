@@ -8,7 +8,7 @@ use evdev::{
     FFEffectCode, FFStatusCode, InputEvent as EvdevEvent, KeyCode, UInputCode, UinputAbsSetup,
 };
 
-use crate::{AxisMapping, ButtonMapping, GamepadError, HapticCommand};
+use crate::{AxisMapping, ButtonMapping, GamepadError, HapticCommand, VirtualGamepadBackend};
 
 use tracing::trace;
 
@@ -34,6 +34,23 @@ pub(crate) struct GamepadDevice {
     free_ids: BTreeSet<u16>,
     /// Uploaded effects: effect_id → (strong_raw, weak_raw, duration_ms).
     effects: HashMap<u16, StoredEffect>,
+}
+
+impl VirtualGamepadBackend for GamepadDevice {
+    fn send_button(
+        &mut self,
+        button_idx: u8,
+        pressed: bool,
+        value: f32,
+    ) -> Result<(), GamepadError> {
+        GamepadDevice::send_button(self, button_idx, pressed, value)
+    }
+    fn send_axis(&mut self, axis_idx: u8, value: f32) -> Result<(), GamepadError> {
+        GamepadDevice::send_axis(self, axis_idx, value)
+    }
+    fn poll_ff_events(&mut self) -> Vec<HapticCommand> {
+        GamepadDevice::poll_ff_events(self)
+    }
 }
 
 impl GamepadDevice {

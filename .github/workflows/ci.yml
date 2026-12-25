@@ -105,9 +105,12 @@ jobs:
   web:
     name: Web Tests
     runs-on: ubuntu-latest
-    # PR-only: browser client edits are the common case and this job is cheap,
-    # but a main push only needs to refresh Codecov, not re-test the client.
-    if: github.event_name == 'pull_request'
+    # Runs on PRs (gates browser-client edits) and on main pushes that did not
+    # touch Rust, so Codecov keeps a fresh `js` coverage report for the default
+    # branch. Main pushes that include Rust changes skip this job — the heavy
+    # unit/e2e jobs cover those and re-running web tests adds no signal.
+    if: github.event_name == 'pull_request' || needs.changes.outputs.rust != 'true'
+    needs: changes
     steps:
       - name: Checkout
         uses: actions/checkout@v7

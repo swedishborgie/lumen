@@ -198,10 +198,14 @@ pub async fn manifest_handler(
             }
         ]
     });
-    axum::response::Response::builder()
+    // The builder only fails on an invalid header name/value; both are static
+    // here, so this cannot fail at runtime.
+    #[allow(clippy::expect_used)]
+    let response = axum::response::Response::builder()
         .header("content-type", "application/manifest+json")
         .body(axum::body::Body::from(manifest.to_string()))
-        .unwrap()
+        .expect("static header name/value");
+    response
 }
 
 async fn handle_socket(mut socket: WebSocket, state: SignalingState) {
@@ -254,9 +258,14 @@ async fn handle_socket(mut socket: WebSocket, state: SignalingState) {
                                     state.last_clipboard_json.clone(),
                                 );
                                 let resp = ServerMessage::Answer { sdp: answer_sdp, session_id: id.0 };
-                                let _ = socket
-                                    .send(Message::Text(serde_json::to_string(&resp).unwrap().into()))
-                                    .await;
+                                match serde_json::to_string(&resp) {
+                                    Ok(json) => {
+                                        let _ = socket.send(Message::Text(json.into())).await;
+                                    }
+                                    Err(e) => {
+                                        tracing::error!(%e, "Failed to serialize SDP answer");
+                                    }
+                                }
                             }
                             Err(e) => send_error(&mut socket, &e.to_string()).await,
                         }
@@ -324,9 +333,14 @@ async fn handle_socket(mut socket: WebSocket, state: SignalingState) {
                                 }
                                 let _ = state.fps_tx.send(fps);
                                 let resp = ServerMessage::SettingsApplied { codec, fps };
-                                let _ = socket
-                                    .send(Message::Text(serde_json::to_string(&resp).unwrap().into()))
-                                    .await;
+                                match serde_json::to_string(&resp) {
+                                    Ok(json) => {
+                                        let _ = socket.send(Message::Text(json.into())).await;
+                                    }
+                                    Err(e) => {
+                                        tracing::error!(%e, "Failed to serialize settings reply");
+                                    }
+                                }
                             }
                             SettingsOutcome::Rejected(message) => {
                                 send_error(&mut socket, &message).await;
@@ -470,9 +484,14 @@ async fn send_error(socket: &mut WebSocket, message: &str) {
     let msg = ServerMessage::Error {
         message: message.to_string(),
     };
-    let _ = socket
-        .send(Message::Text(serde_json::to_string(&msg).unwrap().into()))
-        .await;
+    // Serializing this fixed-shape error struct is infallible; if it ever
+    // isn't, there is nothing useful left to send — just log and close.
+    match serde_json::to_string(&msg) {
+        Ok(json) => {
+            let _ = socket.send(Message::Text(json.into())).await;
+        }
+        Err(e) => tracing::error!(%e, "Failed to serialize error message"),
+    }
 }
 
 /// Maximum supported resolution edge, in pixels.
@@ -557,6 +576,8 @@ pub(crate) fn resolve_settings_request(
 }
 
 #[cfg(test)]
+// Test code may use unwrap/expect freely — a failed assertion should panic.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -788,6 +809,8 @@ fn test_signaling_state() -> SignalingState {
 }
 
 #[cfg(test)]
+// Test code may use unwrap/expect freely — a failed assertion should panic.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod handler_tests {
     // IntoResponse is already in scope via `use super::*` (the handlers' return
     // types pull it in); no separate import needed here.

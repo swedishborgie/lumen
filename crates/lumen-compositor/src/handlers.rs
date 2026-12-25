@@ -65,6 +65,9 @@ impl CompositorHandler for AppState {
         &mut self.compositor_state
     }
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        // `ClientState` is inserted for every client at connect time (see the
+        // Wayland socket source), so this lookup cannot fail in practice.
+        #[allow(clippy::unwrap_used)]
         &client
             .get_data::<ClientState>()
             .unwrap()

@@ -317,6 +317,9 @@ impl NvencEncoder {
     unsafe fn encode_from_dmabuf(&mut self, frame: &CapturedFrame) -> Result<Option<EncodedFrame>> {
         use std::os::unix::io::AsRawFd;
 
+        // Caller contract: `encode()` only routes here when `frame.dmabuf`
+        // is Some (see the RGBA bail! in the trait impl).
+        #[allow(clippy::expect_used)]
         let dmabuf = frame
             .dmabuf
             .as_ref()

@@ -5,8 +5,29 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-[lints]
-workspace = true
+# Mirrors [workspace.lints] but exempts this crate from the unwrap ban:
+# pure test infrastructure (headless fixture Wayland app for the e2e suite),
+# where a panic fails the test rather than a user session.
+[lints.rust]
+unused = "warn"
+
+[lints.clippy]
+# All default lints (clippy::all) are already enabled by default.
+cast_possible_truncation  = "warn"
+cast_sign_loss            = "warn"
+explicit_iter_loop        = "warn"
+filter_map_next           = "warn"
+flat_map_option           = "warn"
+manual_string_new         = "warn"
+needless_pass_by_value    = "warn"
+redundant_closure_for_method_calls = "warn"
+semicolon_if_nothing_returned = "warn"
+module_name_repetitions   = "allow"
+missing_errors_doc        = "allow"
+missing_panics_doc        = "allow"
+must_use_candidate        = "allow"
+unwrap_used               = "allow"
+expect_used              = "allow"
 
 [dependencies]
 libc = "0.2.192"

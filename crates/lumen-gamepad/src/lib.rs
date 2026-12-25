@@ -330,6 +330,8 @@ pub(crate) fn truncate_device_name(index: u8, name: &str) -> String {
 }
 
 #[cfg(test)]
+// Test code may use unwrap/expect freely — a failed assertion should panic.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -369,6 +371,8 @@ mod tests {
 }
 
 #[cfg(test)]
+// Test code may use unwrap/expect freely — a failed assertion should panic.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod manager_tests {
     use super::*;
 

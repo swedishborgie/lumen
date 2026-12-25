@@ -218,7 +218,13 @@ fn inject_key(
     scancode: u32,
     key_state: u32,
 ) {
-    let keyboard = state.seat.get_keyboard().unwrap();
+    // The seat advertises keyboard/pointer capabilities at construction; a
+    // missing capability here would be a compositor wiring bug. Log and drop
+    // the event rather than panic the whole compositor thread.
+    let Some(keyboard) = state.seat.get_keyboard() else {
+        tracing::error!("Input injection requested but seat has no keyboard");
+        return;
+    };
 
     // XKB keycodes are evdev scancode + 8.
     let keycode = Keycode::from(scancode + 8);
@@ -253,7 +259,10 @@ fn inject_key(
 }
 
 fn inject_pointer_motion(state: &mut AppState, serial: Serial, time: InputTime, x: f64, y: f64) {
-    let pointer = state.seat.get_pointer().unwrap();
+    let Some(pointer) = state.seat.get_pointer() else {
+        tracing::error!("Pointer motion dropped: seat has no pointer");
+        return;
+    };
     let location = Point::from((x, y));
 
     // Keep cursor_pos in sync so relative motion can compute a correct
@@ -298,7 +307,10 @@ fn inject_pointer_motion_relative(
     dx: f64,
     dy: f64,
 ) {
-    let pointer = state.seat.get_pointer().unwrap();
+    let Some(pointer) = state.seat.get_pointer() else {
+        tracing::error!("Relative pointer motion dropped: seat has no pointer");
+        return;
+    };
 
     // Advance the virtual cursor position and clamp to the output bounds so
     // that button events after a relative-motion sequence still hit the right
@@ -348,19 +360,27 @@ fn inject_pointer_button(
     // wl_data_device::set_selection (copy) to work when the user copies via right-click
     // menu without any prior keyboard interaction.  We focus the toplevel (not the popup)
     // because keyboard focus belongs to the application window, not its transient popups.
+    // Seat capabilities are advertised at construction; a missing one here is
+    // a wiring bug — log and drop the event instead of panicking.
     if btn_state == 1 {
-        let keyboard = state.seat.get_keyboard().unwrap();
-        let focus_surface: Option<WlSurface> = state
-            .space
-            .elements()
-            .rev()
-            .find_map(|w| w.wl_surface().map(|s| (*s).clone()));
-        if let Some(surface) = focus_surface {
-            keyboard.set_focus(state, Some(surface), serial);
+        if let Some(keyboard) = state.seat.get_keyboard() {
+            let focus_surface: Option<WlSurface> = state
+                .space
+                .elements()
+                .rev()
+                .find_map(|w| w.wl_surface().map(|s| (*s).clone()));
+            if let Some(surface) = focus_surface {
+                keyboard.set_focus(state, Some(surface), serial);
+            }
+        } else {
+            tracing::error!("Button press dropped: seat has no keyboard for focus update");
         }
     }
 
-    let pointer = state.seat.get_pointer().unwrap();
+    let Some(pointer) = state.seat.get_pointer() else {
+        tracing::error!("Button event dropped: seat has no pointer");
+        return;
+    };
     let button_state = if btn_state == 1 {
         ButtonState::Pressed
     } else {
@@ -387,7 +407,10 @@ fn inject_pointer_axis(
     v120_x: Option<i32>,
     v120_y: Option<i32>,
 ) {
-    let pointer = state.seat.get_pointer().unwrap();
+    let Some(pointer) = state.seat.get_pointer() else {
+        tracing::error!("Axis event dropped: seat has no pointer");
+        return;
+    };
 
     let axis_src = match source {
         Some("wheel") => Some(AxisSource::Wheel),
@@ -417,6 +440,8 @@ fn inject_pointer_axis(
 }
 
 #[cfg(test)]
+// Test code may use unwrap/expect freely — a failed assertion should panic.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

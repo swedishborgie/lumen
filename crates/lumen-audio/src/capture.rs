@@ -164,6 +164,8 @@ impl AudioCapture {
             }
 
             let disconnected = {
+                // The `sink.is_none()` guard above guarantees this is Some.
+                #[allow(clippy::expect_used)]
                 let s = sink.as_mut().expect("sink checked above");
                 match s.next_frame(std::time::Duration::from_millis(50)) {
                     Ok(Some(frame)) => {
@@ -300,6 +302,8 @@ impl CaptureLoop {
 }
 
 #[cfg(test)]
+// Test code may use unwrap/expect freely — a failed assertion should panic.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

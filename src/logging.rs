@@ -11,12 +11,13 @@ use crate::cli::{Args, LogOutput};
 pub fn init(args: &Args) -> Result<()> {
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         tracing_subscriber::EnvFilter::new("")
-            .add_directive("lumen=info".parse().unwrap())
-            .add_directive("lumen_compositor=info".parse().unwrap())
-            .add_directive("lumen_audio=info".parse().unwrap())
-            .add_directive("lumen_encode=info".parse().unwrap())
-            .add_directive("lumen_webrtc=info".parse().unwrap())
-            .add_directive("lumen_web=info".parse().unwrap())
+            // Static directives — parsing these literals can never fail.
+            .add_directive("lumen=info".parse().expect("static directive"))
+            .add_directive("lumen_compositor=info".parse().expect("static directive"))
+            .add_directive("lumen_audio=info".parse().expect("static directive"))
+            .add_directive("lumen_encode=info".parse().expect("static directive"))
+            .add_directive("lumen_webrtc=info".parse().expect("static directive"))
+            .add_directive("lumen_web=info".parse().expect("static directive"))
     });
     match &args.log_output {
         LogOutput::Stderr => {

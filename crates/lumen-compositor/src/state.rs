@@ -244,6 +244,10 @@ impl<C: Eq + Hash + Clone> CompositorClientTracker<C> {
         // Cancel any in-flight grace timer before incrementing.
         self.cancel_timer();
 
+        // Mutex poison policy: a poisoned lock means another thread already
+        // panicked while holding it — the process state is suspect either way,
+        // so panicking here adds no new failure mode.
+        #[allow(clippy::unwrap_used)]
         let mut tracked = self.tracked.lock().unwrap();
         if tracked.insert(client_id) {
             self.count.fetch_add(1, Ordering::Relaxed);
@@ -256,6 +260,8 @@ impl<C: Eq + Hash + Clone> CompositorClientTracker<C> {
     pub fn client_disconnected(&self, client_id: impl Into<C>) {
         // Only clients that were actually counted can start the grace timer;
         // everything else was ignored in `client_created_surface`.
+        // Mutex poison policy: see `client_created_surface`.
+        #[allow(clippy::unwrap_used)]
         let mut tracked = self.tracked.lock().unwrap();
         if tracked.remove(&client_id.into()) {
             let prev = self.count.fetch_sub(1, Ordering::Relaxed);
@@ -283,6 +289,8 @@ impl<C: Eq + Hash + Clone> CompositorClientTracker<C> {
         self.timer_active.store(true, Ordering::Relaxed);
 
         let shutdown_tx = {
+            // Mutex poison policy: see `client_created_surface`.
+            #[allow(clippy::unwrap_used)]
             let mut tx = self.shutdown_tx.lock().unwrap();
             tx.take()
         };
@@ -295,6 +303,9 @@ impl<C: Eq + Hash + Clone> CompositorClientTracker<C> {
 
         let grace_ms = self.grace_ms;
         let timer_active = Arc::clone(&self.timer_active);
+        // Thread spawn only fails if the process is out of resources — at that
+        // point a panic is an acceptable failure mode.
+        #[allow(clippy::expect_used)]
         let thread = std::thread::Builder::new()
             .name("compositor-grace-timer".into())
             .spawn(move || {
@@ -322,7 +333,12 @@ impl<C: Eq + Hash + Clone> CompositorClientTracker<C> {
             })
             .expect("Failed to spawn grace timer thread");
 
-        *self.timer_thread.lock().unwrap() = Some(thread);
+        // Mutex poison policy: see `client_created_surface`.
+        let mut timer_slot = {
+            #[allow(clippy::unwrap_used)]
+            self.timer_thread.lock().unwrap()
+        };
+        *timer_slot = Some(thread);
         true
     }
 
@@ -335,6 +351,8 @@ impl<C: Eq + Hash + Clone> CompositorClientTracker<C> {
         {
             // We successfully cancelled — the timer thread will notice and exit
             // on its next 100ms check.  Join it when it's ready.
+            // Mutex poison policy: see `client_created_surface`.
+            #[allow(clippy::unwrap_used)]
             if let Some(thread) = self.timer_thread.lock().unwrap().take() {
                 let _ = thread.join();
             }
@@ -407,10 +425,12 @@ pub fn read_ppid(pid: u32) -> Option<u32> {
 }
 
 /// Build a `Dmabuf` from a GBM buffer object.
-pub(crate) fn create_dmabuf_from_bo(bo: &BufferObject<()>) -> Dmabuf {
+pub(crate) fn create_dmabuf_from_bo(bo: &BufferObject<()>) -> Result<Dmabuf, std::io::Error> {
     use smithay::backend::allocator::{dmabuf::DmabufFlags, Fourcc, Modifier};
 
-    let fd = bo.fd().expect("Failed to get GBM BO fd");
+    let fd = bo
+        .fd()
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let width = bo.width() as i32;
     let height = bo.height() as i32;
     let stride = bo.stride();
@@ -423,10 +443,16 @@ pub(crate) fn create_dmabuf_from_bo(bo: &BufferObject<()>) -> Dmabuf {
         DmabufFlags::empty(),
     );
     builder.add_plane(fd, 0, stride);
-    builder.build().expect("Failed to build dmabuf")
+    // `DmabufBuilder::build` returns None when the buffers have incompatible
+    // planes/modifiers — surface that as an error so the caller can skip.
+    builder
+        .build()
+        .ok_or_else(|| std::io::Error::other("failed to build dmabuf from GBM BO"))
 }
 
 #[cfg(test)]
+// Test code may use unwrap/expect freely — a failed assertion should panic.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tracker_tests {
     use super::*;
     use std::sync::atomic::AtomicU32;

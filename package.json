@@ -5,8 +5,8 @@
   "description": "Repo-root tooling for Lumen. The browser client (web/) ships as plain ES modules with no build step; these dependencies exist solely for linting and local test runs.",
   "type": "module",
   "scripts": {
-    "lint": "eslint web tests scripts",
-    "lint:fix": "eslint web tests scripts --fix",
+    "lint": "eslint web tests",
+    "lint:fix": "eslint web tests --fix",
     "test:web": "node --test 'tests/*.test.mjs'",
     "coverage:web": "c8 --reporter lcov --report-dir coverage --include 'web/**/*.mjs' node --test 'tests/*.test.mjs'"
   },

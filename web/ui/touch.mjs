@@ -70,6 +70,17 @@ export class TouchHandler {
     this.#handlers = { onStart, onMove, onEnd, onCancel };
   }
 
+  /**
+   * Retarget the coordinate-scaling reference element after the <video> was
+   * replaced in the DOM (e.g. by the WS-fallback canvas). Touch listeners
+   * live on the container and are unaffected; only the scale source follows.
+   *
+   * @param {HTMLElement} newEl  Replacement media element (canvas or video).
+   */
+  retargetMediaElement(newEl) {
+    this.#videoEl = newEl;
+  }
+
   /** Detach touch event listeners. */
   unbind() {
     const { onStart, onMove, onEnd, onCancel } = this.#handlers;

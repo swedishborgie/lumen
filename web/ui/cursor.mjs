@@ -31,6 +31,21 @@ export class CursorManager {
     this.#resizeCanvas();
   }
 
+  /**
+   * Retarget the reference element used for layout measurements after the
+   * <video> was replaced in the DOM (e.g. by the WS-fallback canvas). The
+   * cursor canvas is an overlay that stays in place, but its pixel buffer is
+   * sized from the media element's bounding rect, and #setContainerCursor
+   * resolves cursor styles through the element's parent — both must follow
+   * the live element.
+   *
+   * @param {HTMLElement} newEl  Replacement media element (canvas or video).
+   */
+  retargetMediaElement(newEl) {
+    this.#videoEl = newEl;
+    this.#resizeCanvas();
+  }
+
   /** Resize the canvas pixel buffer to the video element's current CSS display size. */
   resize() {
     this.#resizeCanvas();

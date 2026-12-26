@@ -251,11 +251,27 @@ async fn handle_ws_stream(
                 }
             }
 
-            // Inbound: JSON input events from the browser.
+            // Inbound: JSON control messages and input events from the browser.
             msg = socket.recv() => {
                 match msg {
                     Some(Ok(axum::extract::ws::Message::Text(t))) => {
-                        session.push_input_json(&t);
+                        // Control messages (keyframe_request) are intercepted
+                        // here; everything else is treated as an InputEvent.
+                        // Parse as JSON first so formatting variation doesn't
+                        // matter; unparseable text falls through to the input
+                        // parser, which reports its own error.
+                        let mut handled = false;
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
+                            if v.get("type").and_then(serde_json::Value::as_str)
+                                == Some("keyframe_request")
+                            {
+                                session.request_keyframe();
+                                handled = true;
+                            }
+                        }
+                        if !handled {
+                            session.push_input_json(&t);
+                        }
                     }
                     Some(Ok(axum::extract::ws::Message::Binary(_))) => {
                         // Client should never send binary; ignore.
@@ -980,6 +996,26 @@ mod tests {
     fn keyframe_request_message_parses() {
         let msg: ClientMessage = serde_json::from_str(r#"{"type":"keyframe_request"}"#).unwrap();
         assert!(matches!(msg, ClientMessage::KeyframeRequest));
+    }
+
+    /// The media socket intercepts `keyframe_request` control messages before
+    /// they reach the InputEvent parser. This mirrors that logic so a format
+    /// change (whitespace, key order) can't silently break interception.
+    #[test]
+    fn media_socket_intercepts_keyframe_request() {
+        let is_control = |t: &str| -> bool {
+            serde_json::from_str::<serde_json::Value>(t)
+                .ok()
+                .and_then(|v| v.get("type").and_then(serde_json::Value::as_str).map(String::from))
+                .as_deref()
+                == Some("keyframe_request")
+        };
+        assert!(is_control(r#"{"type":"keyframe_request"}"#));
+        // Whitespace and extra fields must not defeat interception.
+        assert!(is_control(r#"{ "type" : "keyframe_request" , "x" : 1 }"#));
+        // Input events must NOT be intercepted.
+        assert!(!is_control(r#"{"type":"keyboard_key","scancode":30,"state":1}"#));
+        assert!(!is_control("not json"));
     }
 
     #[test]

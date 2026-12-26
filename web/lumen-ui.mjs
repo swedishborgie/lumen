@@ -44,6 +44,7 @@ export class LumenUI {
   #audioUnlocked       = false;
   #clipboardDebounceTimer = null;
   #connectedGamepads   = new Map(); // gamepad index → { name, mapping }
+  #wsCanvas            = null;     // fallback-transport canvas (null when WebRTC)
 
   // Auto-reconnect state.
   #intentionalDisconnect = false; // true when the user clicked Disconnect
@@ -190,6 +191,11 @@ export class LumenUI {
       if (state === 'connected') {
         this.#cancelReconnect();
         this.#reconnectAttempt = 0;
+        // WS fallback renders to a canvas, not the <video> element: attach
+        // the frame renderer when that transport is active.
+        if (this.#client.usingWsTransport) {
+          this.#attachWsRenderer(video);
+        }
         video.focus();
         if (this.#els.perfToggle?.checked) {
           this.#perf.start();
@@ -209,6 +215,7 @@ export class LumenUI {
         this.#connectedGamepads.clear();
         this.#updateGamepadList();
         this.#audioUnlocked  = false;
+        this.#detachWsRenderer(video);
         video.srcObject      = null;
         video.muted          = true;
         // Clear the canvas cursor and reset state.
@@ -249,6 +256,41 @@ export class LumenUI {
       else if (msg.type === 'haptic') this.#gamepad.handleHaptic(msg);
       else console.warn('[lumen] dcmessage unknown type:', msg.type);
     });
+  }
+
+  /**
+   * Wire a VideoFrameRenderer over a canvas that replaces the <video>
+   * element when the WebSocket fallback transport is active. The canvas is
+   * swapped into the video container's DOM position so CSS/layout keep
+   * working unchanged.
+   * @param {HTMLVideoElement} video
+   */
+  #attachWsRenderer(video) {
+    // VideoFrameRenderer is a global from the browser's frame-rendering API
+    // (Chrome/Edge); guard with typeof so other browsers don't throw.
+    if (this.#wsCanvas || typeof globalThis.VideoFrameRenderer === 'undefined') return;
+    const canvas = document.createElement('canvas');
+    canvas.id = 'video-canvas';
+    // Match the video element's layout attributes.
+    for (const attr of ['class', 'style']) {
+      if (video.hasAttribute(attr)) canvas.setAttribute(attr, video.getAttribute(attr));
+    }
+    canvas.style.display = 'block';
+    video.replaceWith(canvas);
+    this.#wsCanvas = canvas;
+    try {
+      this.#client.setVideoRenderer(new VideoFrameRenderer(canvas));
+    } catch (e) {
+      console.warn('[lumen] VideoFrameRenderer init failed:', e);
+    }
+  }
+
+  /** Remove the WS fallback canvas and restore the <video> element. */
+  #detachWsRenderer(video) {
+    if (!this.#wsCanvas) return;
+    this.#client.setVideoRenderer(null);
+    this.#wsCanvas.replaceWith(video);
+    this.#wsCanvas = null;
   }
 
   // ── control button bindings ──────────────────────────────────────────────────

@@ -89,6 +89,7 @@ export const KEY_MAP = {
 };
 
 import { logger } from './lumen-debug.mjs';
+import { WsMediaTransport, webcodecsConfig, FRAME_VIDEO_KEY, FRAME_AUDIO_OPUS } from './ws-media-transport.mjs';
 const log = logger.forSubsystem('client');
 
 // Indexed by e.button: 0=left, 1=middle, 2=right, 3=back, 4=forward
@@ -188,11 +189,18 @@ export class LumenClient extends EventTarget {
   #onmetrics   = null;  // callback(metricsPayload) invoked when server pushes metrics
   #capabilities = null; // capabilities from /api/config
   #spacesEnabled = false;
+  // WebSocket fallback transport (active only when ICE failed).
+  #wsTransport = null;
+  #videoDecoder = null;
+  #audioCtx = null;
+  #useWsTransport = false;
 
   get stream()        { return this.#stream; }
   get state()         { return this.#state; }
   get sessionId()     { return this.#sessionId; }
   get dcReadyState()  { return this.#dc?.readyState ?? 'null'; }
+  /** True when the WebSocket fallback transport is active. */
+  get usingWsTransport() { return this.#useWsTransport; }
   /** @returns {{ codecs: string[], currentCodec: string, fps: number }|null} */
   get capabilities()  { return this.#capabilities; }
   get spacesEnabled() { return this.#spacesEnabled; }
@@ -309,13 +317,19 @@ export class LumenClient extends EventTarget {
       if (s === 'connecting') {
         this.#setStatus('Establishing ICE connection\u2026');
       } else if (s === 'failed') {
-        this.#setStatus('Connection failed');
+        // ICE failed: try the WebSocket fallback before giving up.
+        this.#setStatus('ICE failed \u2014 trying WebSocket fallback\u2026');
+        this.#startWsFallback().catch((e) => {
+          log.error('ws-fallback', 'Fallback failed:', e);
+          this.disconnect();
+        });
+        return;
       } else if (s === 'disconnected') {
         this.#setStatus('Connection interrupted\u2026');
       }
       // 'connected' → data channel open sets 'Connected'
       // 'closed'    → disconnect() sets 'Idle'
-      if (['failed', 'closed', 'disconnected'].includes(s)) {
+      if (['failed', 'closed', 'disconnected'].includes(s) && !this.#useWsTransport) {
         this.disconnect();
       }
     };
@@ -430,6 +444,13 @@ export class LumenClient extends EventTarget {
     if (this.#state === 'idle') return;
     this.#dc?.close();  this.#dc = null;
     this.#pc?.close();  this.#pc = null;
+    this.#wsTransport?.close(); this.#wsTransport = null;
+    this.#videoDecoder?.close(); this.#videoDecoder = null;
+    this.#audioDecoder?.close(); this.#audioDecoder = null;
+    this.#audioNode?.disconnect(); this.#audioNode = null;
+    this.#audioCtx?.close().catch(() => {}); this.#audioCtx = null;
+    this.#useWsTransport = false;
+    this.#wsKeyframeSeen = false;
     this.#ws?.close();  this.#ws = null;
     this.#stream  = null;
     this.#sessionId = null;
@@ -440,10 +461,15 @@ export class LumenClient extends EventTarget {
   }
 
   /**
-   * Send a raw input event object to the compositor via the data channel.
-   * Silently drops the event if the channel is not open.
+   * Send a raw input event object to the compositor via the data channel,
+   * or the WebSocket media socket when the fallback transport is active.
+   * Silently drops the event if neither channel is open.
    */
   sendInput(obj) {
+    if (this.#useWsTransport) {
+      this.#wsTransport?.send(obj);
+      return;
+    }
     if (this.#dc?.readyState === 'open') {
       this.#dc.send(JSON.stringify(obj));
     }
@@ -451,12 +477,261 @@ export class LumenClient extends EventTarget {
 
   /**
    * Set the compositor clipboard to the given text.
-   * Silently drops the request if the data channel is not open.
+   * Silently drops the request if no channel is open.
    * @param {string} text
    */
   sendClipboardWrite(text) {
+    const payload = { type: 'clipboard_write', text };
+    if (this.#useWsTransport) {
+      this.#wsTransport?.send(payload);
+      return;
+    }
     if (this.#dc?.readyState === 'open') {
-      this.#dc.send(JSON.stringify({ type: 'clipboard_write', text }));
+      this.#dc.send(JSON.stringify(payload));
+    }
+  }
+
+  // ── WebSocket fallback transport ───────────────────────────────────────
+
+  /**
+   * Switch to the WebSocket media transport after ICE failure.
+   *
+   * Asks the server for a stream session over the existing signaling socket,
+   * then opens the returned binary WebSocket and starts decoding. The WebRTC
+   * peer connection is torn down (replace: true) so only one transport runs.
+   */
+  async #startWsFallback() {
+    if (!this.#ws || this.#ws.readyState !== WebSocket.OPEN) {
+      throw new Error('signaling socket not open');
+    }
+    if (typeof VideoDecoder === 'undefined') {
+      throw new Error('WebCodecs VideoDecoder unavailable in this browser');
+    }
+
+    // Ask the server to replace the failed WebRTC session with a WS one.
+    const ready = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('ws_transport_ready timeout')), 5000);
+      const onMsg = (evt) => {
+        let msg;
+        try { msg = JSON.parse(evt.data); } catch { return; }
+        if (msg.type === 'ws_transport_ready') {
+          clearTimeout(timer);
+          this.#ws.removeEventListener('message', onMsg);
+          resolve(msg);
+        } else if (msg.type === 'error') {
+          clearTimeout(timer);
+          this.#ws.removeEventListener('message', onMsg);
+          reject(new Error(msg.message));
+        }
+      };
+      this.#ws.addEventListener('message', onMsg);
+      this.#ws.send(JSON.stringify({ type: 'ws_transport', replace: true }));
+    });
+
+    log.info('ws-fallback', `Stream session ${ready.session_id}; opening ${ready.stream_url}`);
+    this.#sessionId = ready.session_id;
+    this.#useWsTransport = true;
+
+    // Tear down the failed peer connection; keep the signaling socket.
+    this.#pc?.close(); this.#pc = null;
+    this.#dc = null;
+
+    const transport = new WsMediaTransport();
+    transport.addEventListener('frame', (e) => this.#handleWsFrame(e.detail));
+    transport.addEventListener('closed', () => {
+      log.warn('ws-fallback', 'Media stream closed');
+      this.disconnect();
+    });
+    await transport.connect(ready.stream_url);
+    this.#wsTransport = transport;
+
+    // Configure the video decoder for the server's current codec.
+    const codec = this.#capabilities?.currentCodec ?? 'h264';
+    this.#videoDecoder = new VideoDecoder({
+      output: (frame) => this.#renderWsVideoFrame(frame),
+      error: (e) => {
+        log.error('ws-fallback', 'Video decoder error:', e);
+        // Ask for a keyframe; the decoder may resync from it.
+        this.#wsTransport?.send({ type: 'keyframe_request' });
+      },
+    });
+    const cfg = webcodecsConfig(codec);
+    this.#videoDecoder.configure({
+      codec: cfg?.codec ?? 'avc1.42E01E',
+      optimizeForLatency: true,
+    });
+
+    this.#audioCtx = new (window.AudioContext ?? window.webkitAudioContext)();
+    this.#setupWsAudioDecoder();
+    this.#setState('connected');
+    this.#setStatus('Connected (WebSocket fallback)');
+    this.dispatchEvent(new CustomEvent('track', { detail: { kind: 'video', id: 'ws-fallback' } }));
+    log.info('ws-fallback', 'WebSocket media transport active');
+  }
+
+  /**
+   * Handle one decoded media frame from the WS stream.
+   * @param {{ kind: number, ptsMs: number, payload: Uint8Array }} frame
+   */
+  #handleWsFrame(frame) {
+    if (frame.kind === FRAME_AUDIO_OPUS) {
+      this.#playWsAudio(frame.payload, frame.ptsMs);
+      return;
+    }
+    if (!this.#videoDecoder || this.#videoDecoder.state !== 'configured') return;
+    // Ask the server for a keyframe when we see a delta before any keyframe.
+    if (frame.kind !== FRAME_VIDEO_KEY && !this.#wsKeyframeSeen) {
+      this.#wsTransport?.send({ type: 'keyframe_request' });
+      return;
+    }
+    if (frame.kind === FRAME_VIDEO_KEY) this.#wsKeyframeSeen = true;
+    this.#videoDecoder.decode(new EncodedVideoChunk({
+      type: frame.kind === FRAME_VIDEO_KEY ? 'key' : 'delta',
+      timestamp: frame.ptsMs * 1000, // µs
+      data: frame.payload,
+    }));
+  }
+
+  #wsKeyframeSeen = false;
+
+  /**
+   * Render a decoded VideoFrame through the renderer attached by the UI
+   * (a VideoFrameRenderer over a canvas). Frames are always closed after
+   * rendering to avoid leaking decoder resources.
+   * @param {VideoFrame} frame
+   */
+  #renderWsVideoFrame(frame) {
+    try {
+      this.#videoRenderer?.render(frame);
+    } finally {
+      frame.close();
+    }
+  }
+
+  #videoRenderer = null;
+
+  /**
+   * Attach a renderer (VideoFrameRenderer or compatible `{ render(frame) }`)
+   * for WS-fallback video. Called by the UI once its canvas exists.
+   * @param {{ render: (f: VideoFrame) => void }} renderer
+   */
+  setVideoRenderer(renderer) {
+    this.#videoRenderer = renderer;
+  }
+
+  // ── WS audio: WebCodecs AudioDecoder + AudioWorklet ring buffer ────────
+
+  /**
+   * Set up the Opus audio path: an AudioDecoder feeding decoded PCM into a
+   * ScriptProcessor-driven playback loop. Video-only is an acceptable
+   * degradation if AudioDecoder is unavailable.
+   */
+  #setupWsAudioDecoder() {
+    if (typeof AudioDecoder === 'undefined') {
+      log.warn('ws-fallback', 'AudioDecoder unavailable; WS fallback is video-only');
+      return;
+    }
+    this.#audioDecoder = new AudioDecoder({
+      output: (frame) => this.#enqueuePcm(frame),
+      error: (e) => log.warn('ws-fallback', 'Audio decoder error:', e),
+    });
+    // Opus in WebCodecs: the server sends bare Opus packets; AudioDecoder
+    // accepts them with codec 'opus' and no description.
+    this.#audioDecoder.configure({
+      codec: 'opus',
+      sampleRate: 48000,
+      numberOfChannels: 2,
+    });
+    this.#audioPlaybackStart();
+  }
+
+  #audioDecoder = null;
+  #pcmRing = null;       // Float32Array ring of decoded samples
+  #pcmRingWrite = 0;
+  #pcmRingRead = 0;
+  #audioNode = null;
+
+  /**
+   * Start a ScriptProcessor that drains the PCM ring into speakers.
+   * ScriptProcessor is deprecated but universally supported and fine for a
+   * fallback path; AudioWorklet would need an extra module file.
+   */
+  #audioPlaybackStart() {
+    const ctx = this.#audioCtx;
+    if (!ctx) return;
+    const ringSize = 48000 * 2; // 1s of stereo
+    this.#pcmRing = new Float32Array(ringSize);
+    try {
+      this.#audioNode = ctx.createScriptProcessor(4096, 0, 2);
+      this.#audioNode.onaudioprocess = (e) => {
+        const outL = e.outputBuffer.getChannelData(0);
+        const outR = e.outputBuffer.getChannelData(1);
+        for (let i = 0; i < outL.length; i++) {
+          if (this.#pcmRingRead === this.#pcmRingWrite) {
+            outL[i] = 0; outR[i] = 0; // underrun: silence
+            continue;
+          }
+          outL[i] = this.#pcmRing[this.#pcmRingRead];
+          outR[i] = this.#pcmRing[(this.#pcmRingRead + 1) % this.#pcmRing.length];
+          this.#pcmRingRead = (this.#pcmRingRead + 2) % this.#pcmRing.length;
+        }
+      };
+      this.#audioNode.connect(ctx.destination);
+    } catch (e) {
+      log.warn('ws-fallback', 'Audio playback setup failed:', e);
+    }
+  }
+
+  /**
+   * Queue decoded PCM samples into the ring buffer (interleaved L/R).
+   * @param {AudioData} frame
+   */
+  #enqueuePcm(frame) {
+    if (!this.#pcmRing) { frame.close(); return; }
+    try {
+      const samples = frame.numberOfFrames;
+      const channels = frame.numberOfChannels ?? 2;
+      // One copyTo per channel plane; each returns a Float32Array of
+      // `samples` floats for that plane (f32-planar layout).
+      const planes = [];
+      for (let c = 0; c < channels; c++) {
+        planes.push(frame.copyTo({
+          planeIndex: c,
+          format: 'f32-planar',
+          frameCount: samples,
+        }));
+      }
+      for (let i = 0; i < samples; i++) {
+        for (let c = 0; c < channels; c++) {
+          const next = (this.#pcmRingWrite + 1) % this.#pcmRing.length;
+          if (next === this.#pcmRingRead) break; // ring full: drop remainder
+          this.#pcmRing[this.#pcmRingWrite] = planes[c][i] ?? 0;
+          this.#pcmRingWrite = next;
+        }
+      }
+    } catch (e) {
+      log.debug('ws-fallback', 'PCM enqueue failed:', e);
+    } finally {
+      frame.close();
+    }
+  }
+
+  /**
+   * Feed one Opus packet to the audio decoder (or drop if unavailable).
+   * @param {Uint8Array} data - raw Opus packet bytes
+   * @param {number} ptsMs
+   */
+  #playWsAudio(data, ptsMs) {
+    const dec = this.#audioDecoder;
+    if (!dec || dec.state !== 'configured') return;
+    try {
+      dec.decode(new EncodedAudioChunk({
+        type: 'key', // Opus packets are self-contained for our purposes
+        timestamp: ptsMs * 1000,
+        data,
+      }));
+    } catch (e) {
+      log.debug('ws-fallback', 'Audio decode enqueue failed:', e);
     }
   }
 

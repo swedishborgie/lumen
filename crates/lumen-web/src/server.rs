@@ -34,6 +34,7 @@ impl WebServer {
         );
         let state = SignalingState {
             sessions: self.config.session_manager.clone(),
+            stream_tokens: crate::signaling::StreamTokens::new(),
             input_tx: self.config.input_tx.clone(),
             keyframe_flag: self.config.keyframe_flag.clone(),
             last_cursor_json: self.config.last_cursor_json.clone(),
@@ -66,6 +67,24 @@ impl WebServer {
             .route("/api/config", get(config_handler))
             .route("/api/profile/stats", post(profile_stats_handler))
             .with_state(state.clone());
+
+        // Reap WS sessions that were negotiated but never claimed by a media
+        // socket. Without this, a browser that sends `ws_transport` and then
+        // vanishes would keep its pending session (and the drive task that
+        // replays cursor/clipboard into it) alive forever.
+        let reaper_sessions = state.sessions.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+            loop {
+                ticker.tick().await;
+                let expired = reaper_sessions
+                    .expire_pending(crate::signaling::WS_PENDING_SESSION_TTL)
+                    .await;
+                for id in &expired {
+                    tracing::info!(%id, "Reaped unclaimed WebSocket fallback session");
+                }
+            }
+        });
 
         // Public routes that must remain accessible without authentication
         // (service worker and browser PWA installs do not carry auth headers).

@@ -295,6 +295,37 @@ impl Default for WsSession {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
+impl WsSession {
+    /// Direct access to the outbound queue for integration tests that need to
+    /// stage messages before a transport attaches (e.g. simulating the drive
+    /// task's pre-connect replay). Test-only; production code uses the push*
+    /// methods.
+    pub fn queue_for_test(&self) -> &Mutex<VecDeque<OutMessage>> {
+        &self.queue
+    }
+
+    /// Await one `notify_one()` from any push site, race-free:
+    /// 1. Register the waiter first (`enable`), so a concurrent notify that
+    ///    fires before we check is captured by this waiter — never lost.
+    /// 2. Then consume any permit already stored by an earlier push.
+    ///
+    /// This mirrors production `notified().await` semantics and avoids the
+    /// classic "poll-then-await" race that makes notify-based tests flaky.
+    #[cfg(test)]
+    pub(crate) async fn notified_once(&self) {
+        let notified = self.notify.notified();
+        tokio::pin!(notified);
+        // `enable()` registers the waiter and returns false when a permit was
+        // already stored (a push fired before registration) — in that case the
+        // future is already complete and awaiting it returns immediately.
+        // Registering first means a concurrent notify can never be lost.
+        if notified.as_mut().enable() {
+            notified.await;
+        }
+    }
+}
+
 #[cfg(test)]
 // Test code may panic freely — a failed assertion should be loud.
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -536,5 +567,65 @@ mod tests {
             f,
             OutMessage::Control(b) if **b == *b"{}"
         )));
+    }
+
+    // ── Replay-race regression tests ───────────────────────────────────────
+    //
+    // The signaling drive loop replays the last cursor/clipboard JSON into a
+    // freshly created WS session the moment it registers (the WS variant is
+    // always `ready`). If the media socket has not opened yet, those messages
+    // sit in the queue; the stream task only drains *after* its first wake,
+    // and if no push fires between replay and socket-open, the replayed state
+    // never reaches the client. These tests pin the invariant that a queued
+    // message is visible to a drain started after the fact — i.e. that the
+    // queue survives until drained (no silent loss) — so the transport can be
+    // fixed to drain-on-claim instead of relying on wake ordering.
+
+    #[tokio::test]
+    async fn replayed_control_survives_until_drain_even_without_further_wakes() {
+        let s = WsSession::new();
+        // Drive-task replay happens before the media socket exists.
+        s.push_control_message(b"{\"type\":\"cursor_update\",\"x\":1}".to_vec());
+        s.push_control_message(b"{\"type\":\"clipboard_update\",\"text\":\"hi\"}".to_vec());
+
+        // No further pushes, no wakes — the stream task opens later and must
+        // still see both replayed messages on its first drain.
+        let frames = s.drain_frames();
+        assert_eq!(frames.len(), 2, "replayed control messages must survive to first drain");
+        assert!(frames.iter().any(|f| matches!(
+            f,
+            OutMessage::Control(msg) if msg.windows(13).any(|w| w == b"cursor_update")
+        )));
+        assert!(frames.iter().any(|f| matches!(
+            f,
+            OutMessage::Control(msg) if msg.windows(16).any(|w| w == b"clipboard_update")
+        )));
+    }
+
+    #[tokio::test]
+    async fn notified_once_returns_immediately_when_notification_already_fired() {
+        let s = WsSession::default();
+        // A push fired before the waiter registered (permit stored).
+        s.push_control_message(b"{}".to_vec());
+        // The production wake pattern must return immediately, not block.
+        tokio::time::timeout(std::time::Duration::from_millis(200), s.notified_once())
+            .await
+            .expect("notified_once should consume the stored permit without blocking");
+    }
+
+    #[tokio::test]
+    async fn notified_once_waits_for_concurrent_push() {
+        let s = Arc::new(WsSession::default());
+        let handle = tokio::spawn({
+            let s = Arc::clone(&s);
+            async move {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                s.push_control_message(b"{}".to_vec());
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(1), s.notified_once())
+            .await
+            .expect("notified_once should wake on a concurrent push");
+        handle.await.unwrap();
     }
 }

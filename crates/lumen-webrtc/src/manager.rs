@@ -370,6 +370,45 @@ mod tests {
         mgr.remove_session(&id).await;
     }
 
+    // ── Peer-count leak regression tests ─────────────────────────────────
+    //
+    // Bug: `remove_session` decrements peer_count for *any* registered
+    // session (WebRTC or WS), but a pending WS session never incremented the
+    // counter in the first place — it only gains a slot when claimed. When the
+    // signaling socket closes before the media socket opens (browser reload,
+    // ICE-failure path that never completes), `handle_socket` removes the
+    // pending session and peer_count underflows to usize::MAX. The encoder
+    // task checks `peer_count > 0`, so it would then encode forever for a
+    // session that does not exist.
+
+    #[tokio::test]
+    async fn removing_pending_ws_session_does_not_underflow_peer_count() {
+        let mgr = SessionManager::new(SessionConfig::default());
+        let (id, _session) = mgr.create_ws_session().await;
+        // Negotiation alone does not add a peer-count slot.
+        assert_eq!(mgr.peer_count().load(Ordering::Relaxed), 0);
+        // Signaling closes before the media socket claims the session:
+        // the drive task / handle_socket removes it.
+        mgr.remove_session(&id).await;
+        // The counter must stay at zero — never wrap around.
+        assert_eq!(
+            mgr.peer_count().load(Ordering::Relaxed),
+            0,
+            "removing an unclaimed pending session underflowed peer_count"
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_ws_session_removed_then_claimed_is_rejected() {
+        let mgr = SessionManager::new(SessionConfig::default());
+        let (id, _session) = mgr.create_ws_session().await;
+        mgr.remove_session(&id).await;
+        // The media socket arrives after removal (racing teardown): the claim
+        // must fail rather than resurrect a session that has no drive task.
+        assert!(mgr.claim_ws_session(&id).await.is_none());
+        assert_eq!(mgr.peer_count().load(Ordering::Relaxed), 0);
+    }
+
     #[tokio::test]
     async fn handle_transport_discriminator() {
         let mgr = SessionManager::new(SessionConfig::default());

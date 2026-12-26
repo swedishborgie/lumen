@@ -27,8 +27,12 @@ class FakeWebSocket extends EventTarget {
   close() { this.closed = true; this.readyState = 3; }
   /** Test helper: mark open and fire the open event. */
   open() { this.readyState = FakeWebSocket.OPEN; this.dispatchEvent(new Event('open')); }
-  /** Test helper: deliver a server message. */
-  receive(msg) { this.onmessage?.({ data: JSON.stringify(msg) }); }
+  /** Test helper: deliver a server message (fires onmessage AND listeners). */
+  receive(msg) {
+    const evt = { data: JSON.stringify(msg) };
+    this.onmessage?.(evt);
+    this.dispatchEvent(new MessageEvent('message', evt));
+  }
 }
 
 /** Minimal RTCPeerConnection stub with just enough surface for connect(). */
@@ -250,4 +254,107 @@ test('server error message surfaces via statuschange', async (t) => {
   await p;
   ws.receive({ type: 'error', message: 'no encoder available' });
   assert.ok(statuses.some(s => /no encoder available/.test(s)));
+});
+
+// ── WS-fallback codec switch (settings_applied reconfigures the decoder) ───────
+
+/**
+ * Drive a client all the way into the WS fallback transport and return the
+ * fakes it created. The server config advertises websocket-only transports so
+ * connect() skips RTCPeerConnection entirely.
+ */
+async function startWsFallback(t, { currentCodec = 'h264' } = {}) {
+  const instances = installGlobals(t, {
+    configResponse: {
+      iceServers: [],
+      spaces: false,
+      transports: ['websocket'],
+      capabilities: { codecs: ['h264', 'av1'], currentCodec, fps: 30 },
+    },
+  });
+
+  // WebCodecs + WebAudio doubles. VideoDecoder records configure() calls;
+  // AudioContext is a no-op stub (the audio unlock listener tolerates it).
+  const decoderCalls = [];
+  globalThis.VideoDecoder = class {
+    constructor(init) { this.init = init; this.state = 'unconfigured'; }
+    configure(cfg) { decoderCalls.push(cfg); this.state = 'configured'; }
+    close() { this.state = 'closed'; }
+    decode() {}
+  };
+  globalThis.window = globalThis.window ?? new EventTarget();
+  globalThis.window.AudioContext = class {
+    constructor() { this.state = 'suspended'; }
+    resume() { return Promise.resolve(); }
+    close() { return Promise.resolve(); }
+    addEventListener() {}
+    removeEventListener() {}
+  };
+
+  const client = new LumenClient();
+  // Fire-and-forget: startWsFallback drives the handshake via polling.
+  void client.connect('ws://localhost/ws/signal');
+  // Let connect() run through: WS open → /api/config fetch → ws fallback.
+  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  const sigWs = instances.at(-1);
+  sigWs.open();
+
+  /** Yield to the event loop until `pred` holds or the budget runs out. */
+  async function until(pred, label) {
+    for (let i = 0; i < 100; i++) {
+      if (pred()) return true;
+      await new Promise((r) => setImmediate(r));
+    }
+    throw new Error(`timed out waiting for ${label}`);
+  }
+
+  // The fallback handshake runs inside #startWsFallbackInner: the client sends
+  // {type:'ws_transport'} and waits for ws_transport_ready (5s timeout), then
+  // opens a second WebSocket for media.
+  await until(() => sigWs.sent.some((m) => m.type === 'ws_transport'), 'ws_transport request');
+  sigWs.receive({ type: 'ws_transport_ready', session_id: 's1', stream_url: '/ws/stream/s1?token=***' });
+
+  // The media socket is the next WebSocket instance created.
+  await until(() => instances.length > 1, 'media socket creation');
+  const mediaWs = instances.at(-1);
+  assert.notEqual(mediaWs, sigWs, 'fallback should open a separate media socket');
+  mediaWs.open();
+  // Let #startWsFallbackInner finish (decoder configure, audio setup).
+  await until(() => client.state === 'connected', 'connected state');
+  return { client, sigWs, mediaWs, decoderCalls };
+}
+
+test('settings_applied with a new codec reconfigures the WS-fallback decoder', async (t) => {
+  const { client, sigWs, mediaWs, decoderCalls } = await startWsFallback(t);
+  assert.equal(client.state, 'connected');
+  // Initial configure happened at fallback start.
+  assert.equal(decoderCalls.length, 1);
+  assert.ok(decoderCalls[0].codec.startsWith('avc1'));
+
+  // Server switches codec; client must reconfigure the decoder for AV1 and
+  // ask for a fresh keyframe so it can resync. The onmessage handler is async,
+  // so yield to the event loop before asserting.
+  sigWs.receive({ type: 'settings_applied', codec: 'av1', fps: 30 });
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(decoderCalls.length, 2);
+  assert.ok(decoderCalls[1].codec.startsWith('av01'), `expected av1 config, got ${JSON.stringify(decoderCalls[1])}`);
+  const keyframeReqs = mediaWs.sent.filter((m) => m.type === 'keyframe_request');
+  assert.ok(keyframeReqs.length >= 1, 'decoder reconfigure should request a keyframe');
+});
+
+test('settings_applied with the same codec leaves the decoder alone', async (t) => {
+  const { client, sigWs, decoderCalls } = await startWsFallback(t);
+  sigWs.receive({ type: 'settings_applied', codec: 'h264', fps: 60 });
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  // No codec change → no reconfigure; FPS still updates the cache.
+  assert.equal(decoderCalls.length, 1);
+  assert.equal(client.capabilities.fps, 60);
+});
+
+test('settings_applied with an undecodable codec disconnects the client', async (t) => {
+  const { client, sigWs } = await startWsFallback(t);
+  // VP9 is a valid server codec but not decodable over raw WS framing.
+  sigWs.receive({ type: 'settings_applied', codec: 'vp9', fps: 30 });
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(client.state, 'idle');
 });

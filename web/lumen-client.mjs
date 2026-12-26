@@ -501,6 +501,21 @@ export class LumenClient extends EventTarget {
    * peer connection is torn down (replace: true) so only one transport runs.
    */
   async #startWsFallback() {
+    // Guard against re-entry: onconnectionstatechange can fire more than once
+    // (e.g. failed → closed during teardown), and the server rejects a second
+    // ws_transport while one is already active.
+    if (this.#wsFallbackStarting || this.#useWsTransport) return;
+    this.#wsFallbackStarting = true;
+    try {
+      await this.#startWsFallbackInner();
+    } finally {
+      this.#wsFallbackStarting = false;
+    }
+  }
+
+  #wsFallbackStarting = false;
+
+  async #startWsFallbackInner() {
     if (!this.#ws || this.#ws.readyState !== WebSocket.OPEN) {
       throw new Error('signaling socket not open');
     }

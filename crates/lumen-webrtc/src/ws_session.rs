@@ -591,7 +591,11 @@ mod tests {
         // No further pushes, no wakes — the stream task opens later and must
         // still see both replayed messages on its first drain.
         let frames = s.drain_frames();
-        assert_eq!(frames.len(), 2, "replayed control messages must survive to first drain");
+        assert_eq!(
+            frames.len(),
+            2,
+            "replayed control messages must survive to first drain"
+        );
         assert!(frames.iter().any(|f| matches!(
             f,
             OutMessage::Control(msg) if msg.windows(13).any(|w| w == b"cursor_update")

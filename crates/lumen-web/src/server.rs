@@ -571,11 +571,8 @@ mod tests {
         // leaves behind when it replays cursor/clipboard for a not-yet-open
         // socket.
         let (id, session) = sessions.create_ws_session().await;
-        let queued_video = lumen_webrtc::encode_message(
-            lumen_webrtc::FrameKind::VideoKey,
-            42,
-            &[0xAA; 8],
-        );
+        let queued_video =
+            lumen_webrtc::encode_message(lumen_webrtc::FrameKind::VideoKey, 42, &[0xAA; 8]);
         // Stage BOTH messages silently (no notify). This is the exact gap the
         // initial drain closes: queued messages with no pending wake. The real
         // drive task's replay pushes cursor/clipboard with a wake, but any
@@ -586,7 +583,9 @@ mod tests {
         {
             let mut queue = session.queue_for_test().lock().unwrap();
             queue.push_back(lumen_webrtc::OutMessage::Media(queued_video.clone()));
-            queue.push_back(lumen_webrtc::OutMessage::Control(bytes::Bytes::from(control)));
+            queue.push_back(lumen_webrtc::OutMessage::Control(bytes::Bytes::from(
+                control,
+            )));
         }
 
         let tok = tokens.issue_for_test(id.clone()).await;
@@ -594,8 +593,11 @@ mod tests {
         // Connect the media socket.
         // Concatenated rather than a single format!: a literal `{token}` in a
         // format! string is parsed as a named-argument reference.
-        let url = format!("ws://{addr}/ws/stream/{sid}?token=", addr = addr, sid = id.0)
-            + &tok;
+        let url = format!(
+            "ws://{addr}/ws/stream/{sid}?token=",
+            addr = addr,
+            sid = id.0
+        ) + &tok;
         use futures_util::StreamExt;
 
         let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();

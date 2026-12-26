@@ -13,8 +13,8 @@ use tower_http::{cors::CorsLayer, trace::TraceLayer};
 use crate::assets::{index_handler, static_file_handler};
 use crate::auth::{basic, bearer, oauth2};
 use crate::signaling::{
-    config_handler, manifest_handler, profile_stats_handler, ws_handler, DesktopViewer,
-    SignalingState,
+    config_handler, manifest_handler, profile_stats_handler, ws_handler, ws_stream_handler,
+    DesktopViewer, SignalingState,
 };
 use crate::types::{AuthConfig, WebServerConfig};
 
@@ -61,6 +61,7 @@ impl WebServer {
 
         let signaling_router = Router::new()
             .route("/ws/signal", get(ws_handler))
+            .route("/ws/stream/{id}", get(ws_stream_handler))
             .route("/api/config", get(config_handler))
             .route("/api/profile/stats", post(profile_stats_handler))
             .with_state(state.clone());

@@ -57,7 +57,10 @@ impl FrameKind {
 pub fn encode_message(kind: FrameKind, pts_ms: u64, payload: &[u8]) -> Bytes {
     let mut buf = BytesMut::with_capacity(1 + 4 + payload.len());
     buf.put_u8(kind as u8);
-    buf.put_u32(pts_ms as u32);
+    // Truncation is intentional: pts wraps to 32 bits (~49.7 days of stream).
+    #[allow(clippy::cast_possible_truncation)]
+    let pts = pts_ms as u32;
+    buf.put_u32(pts);
     buf.put_slice(payload);
     buf.freeze()
 }
@@ -256,7 +259,7 @@ impl WsSession {
 
     /// Wait until work is available (new media, input, or socket activity).
     pub async fn wait_for_work(&self) {
-        self.notify.notified().await
+        self.notify.notified().await;
     }
 
     /// Enqueue a framed message with drop-policy. Keyframes bypass the delta

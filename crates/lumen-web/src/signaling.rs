@@ -7,7 +7,7 @@ use std::time::Instant;
 use axum::{
     extract::{
         ws::{Message, WebSocket},
-        State, WebSocketUpgrade,
+        Path, State, WebSocketUpgrade,
     },
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
@@ -100,6 +100,19 @@ enum ClientMessage {
         #[serde(default)]
         fps: Option<f64>,
     },
+    /// Ask the server to start a WebSocket fallback media session.
+    /// The server replies with `ws_transport_ready` carrying the stream URL
+    /// and session ID; the client then connects that socket for media.
+    ///
+    /// `replace`: when true, an existing WebRTC session on this signaling
+    /// connection is torn down first — the browser uses this when ICE failed
+    /// and it is switching transports rather than running both.
+    WsTransport {
+        #[serde(default)]
+        replace: bool,
+    },
+    /// Browser asks for a keyframe on an active WS media session.
+    KeyframeRequest,
 }
 
 #[derive(Debug, Serialize)]
@@ -125,6 +138,12 @@ enum ServerMessage {
     },
     SpacesError {
         message: String,
+    },
+    /// Response to `ws_transport`: the client should open this WebSocket
+    /// URL (relative to the server) to receive framed media and send input.
+    WsTransportReady {
+        session_id: String,
+        stream_url: String,
     },
 }
 
@@ -162,12 +181,101 @@ pub async fn config_handler(
         "iceTransportPolicy": if state.ice_relay_only { "relay" } else { "all" },
         "hostname": state.hostname,
         "spaces": state.spaces.is_some(),
+        "transports": ["webrtc", "websocket"],
         "capabilities": {
             "codecs": caps.supported_codecs,
             "currentCodec": caps.current_codec,
             "fps": caps.fps,
         }
     }))
+}
+
+/// WebSocket media endpoint for the fallback transport.
+///
+/// The client obtained `session_id` from a `ws_transport_ready` message on
+/// the signaling socket. This handler validates the session exists and is a
+/// WS session, then bridges framed media (server → client) and JSON input
+/// (client → server) for the lifetime of the connection.
+pub async fn ws_stream_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<SignalingState>,
+    headers: HeaderMap,
+    Path(session_id): Path<String>,
+) -> impl IntoResponse {
+    // Same origin policy as the signaling socket for desktop viewer mode.
+    if let Some(viewer) = state.desktop_viewer.as_ref() {
+        if !viewer.access.allows(&headers, state.https) {
+            tracing::warn!("WS stream refused: unexpected browser origin");
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+
+    let id = lumen_webrtc::SessionId(session_id);
+    // Validate the session before upgrading so bad IDs get a clean 404.
+    let handle = match state.sessions.get_session(&id).await {
+        Some(h) => h,
+        None => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let session = match handle {
+        lumen_webrtc::SessionHandle::Ws(ref s) => Arc::clone(s),
+        lumen_webrtc::SessionHandle::WebRtc(_) => {
+            return StatusCode::CONFLICT.into_response();
+        }
+    };
+
+    ws.on_upgrade(move |socket| async move {
+        handle_ws_stream(socket, state.sessions.clone(), id, session).await;
+    })
+}
+
+/// Bridges one WS media session: drains framed messages to the socket and
+/// parses inbound JSON input into the session.
+async fn handle_ws_stream(
+    mut socket: axum::extract::ws::WebSocket,
+    sessions: Arc<lumen_webrtc::SessionManager>,
+    id: lumen_webrtc::SessionId,
+    session: Arc<lumen_webrtc::WsSession>,
+) {
+    tracing::info!(%id, "WS media stream connected");
+
+    loop {
+        tokio::select! {
+            // Outbound: drain queued frames and send them.
+            _ = session.wait_for_work(), if true => {
+                let frames = session.drain_frames();
+                for frame in frames {
+                    if socket.send(axum::extract::ws::Message::Binary(frame)).await.is_err() {
+                        tracing::info!(%id, "WS media stream send failed; closing");
+                        break;
+                    }
+                }
+            }
+
+            // Inbound: JSON input events from the browser.
+            msg = socket.recv() => {
+                match msg {
+                    Some(Ok(axum::extract::ws::Message::Text(t))) => {
+                        session.push_input_json(&t);
+                    }
+                    Some(Ok(axum::extract::ws::Message::Binary(_))) => {
+                        // Client should never send binary; ignore.
+                    }
+                    Some(Ok(axum::extract::ws::Message::Close(_))) | None => break,
+                    Some(Err(e)) => {
+                        tracing::debug!(%id, "WS stream recv error: {e}");
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    tracing::info!(%id, "WS media stream closed");
+    // The drive task owns input_tx and observes session removal on its next
+    // iteration; it performs key-release synthesis via take_pressed_keys.
+    // Here we only drop the session so peer_count falls immediately.
+    sessions.remove_session(&id).await;
 }
 
 /// Accepts a browser performance sample (a `getStats()` snapshot serialized
@@ -281,8 +389,10 @@ async fn handle_socket(mut socket: WebSocket, state: SignalingState) {
                         }
                     }
                     ClientMessage::Candidate { candidate, .. } => {
+                        // ICE candidates only exist for WebRTC sessions; a WS
+                        // session never receives them (ignored gracefully).
                         if let Some(ref id) = session_id {
-                            if let Some(session) = state.sessions.get_session(id).await {
+                            if let Some(session) = state.sessions.get_webrtc_session(id).await {
                                 let mut s = session.lock().await;
                                 if let Err(e) = s.add_remote_candidate(&candidate) {
                                     tracing::debug!("Candidate error: {e:#}");
@@ -357,6 +467,59 @@ async fn handle_socket(mut socket: WebSocket, state: SignalingState) {
                             }
                         }
                     }
+                    ClientMessage::WsTransport { replace } => {
+                        // Desktop viewer mode allows exactly one session.
+                        if state.desktop_viewer.is_some() && session_id.is_some() && !replace {
+                            send_error(&mut socket, "Reconnect before starting another desktop session").await;
+                            continue;
+                        }
+                        // When replacing (ICE failed → fallback), tear down the
+                        // old WebRTC session so its drive task exits and the
+                        // peer count drops before the new one registers.
+                        if replace {
+                            if let Some(ref old_id) = session_id {
+                                tracing::info!(%old_id, "Replacing WebRTC session with WebSocket fallback");
+                                state.sessions.remove_session(old_id).await;
+                                session_id = None;
+                            }
+                        } else if session_id.is_some() {
+                            send_error(&mut socket, "Session already active; close it before switching transports").await;
+                            continue;
+                        }
+                        let (id, _session) = state.sessions.create_ws_session().await;
+                        tracing::info!(%id, "WebSocket fallback session created");
+                        // Drive task forwards input and replays cursor/clipboard
+                        // exactly like the WebRTC path.
+                        spawn_drive_task(
+                            state.sessions.clone(),
+                            id.clone(),
+                            state.input_tx.clone(),
+                            state.keyframe_flag.clone(),
+                            state.last_cursor_json.clone(),
+                            state.last_clipboard_json.clone(),
+                        );
+                        let resp = ServerMessage::WsTransportReady {
+                            stream_url: format!("/ws/stream/{}", id.0),
+                            session_id: id.0,
+                        };
+                        match serde_json::to_string(&resp) {
+                            Ok(json) => {
+                                let _ = socket.send(Message::Text(json.into())).await;
+                            }
+                            Err(e) => tracing::error!(%e, "Failed to serialize ws_transport_ready"),
+                        }
+                    }
+                    ClientMessage::KeyframeRequest => {
+                        // Only meaningful for WS sessions; WebRTC keyframes are
+                        // driven by RTCP PLI inside the session itself.
+                        if let Some(ref id) = session_id {
+                            if let Some(lumen_webrtc::SessionHandle::Ws(s)) =
+                                state.sessions.get_session(id).await
+                            {
+                                s.request_keyframe();
+                            }
+                        }
+                    }
                 }
             }
 
@@ -392,7 +555,8 @@ async fn handle_socket(mut socket: WebSocket, state: SignalingState) {
     tracing::info!("Signaling connection closed");
     // Remove the session immediately so peer_count drops to zero without waiting
     // for ICE to time out (~20-30s). The drive task will exit on its next iteration
-    // when get_session returns None.
+    // when get_session returns None. WS media sessions are removed by their own
+    // stream task when the media socket closes, not here.
     if let Some(ref id) = session_id {
         state.sessions.remove_session(id).await;
     }
@@ -407,13 +571,19 @@ fn spawn_drive_task(
     last_clipboard_json: Arc<tokio::sync::Mutex<Option<Vec<u8>>>>,
 ) {
     tokio::spawn(async move {
+        let handle = match sessions.get_session(&id).await {
+            Some(h) => h,
+            None => return,
+        };
         // Grab the video notifier once — push_video() fires it every time a new
         // frame is written to str0m, waking this task immediately instead of
         // waiting for the pacer-timeout sleep.  This prevents the fan-out task
         // from piling up multiple frames in str0m before we flush them.
-        let video_notify = match sessions.get_session(&id).await {
-            Some(s) => s.lock().await.video_notify(),
-            None => return,
+        let video_notify: Arc<tokio::sync::Notify> = match &handle {
+            lumen_webrtc::SessionHandle::WebRtc(s) => s.lock().await.video_notify(),
+            // WS sessions are woken by their own stream task; this notifier is
+            // never fired, but the select! below also sleeps on a 5 ms timeout.
+            lumen_webrtc::SessionHandle::Ws(_) => Arc::new(tokio::sync::Notify::new()),
         };
 
         let mut cursor_sent = false;
@@ -423,22 +593,33 @@ fn spawn_drive_task(
                 Some(s) => s,
                 None => break,
             };
-            let (state, input_events, kf_requested, dc_open, next_wakeup) = {
-                let mut s = session.lock().await;
-                let (drive_state, next_wakeup) = match s.drive().await {
-                    Ok(r) => r,
-                    Err(e) => {
-                        tracing::debug!("Session drive error: {e:#}");
-                        break;
+            let (state, input_events, kf_requested, ready, next_wakeup) = {
+                match &session {
+                    lumen_webrtc::SessionHandle::WebRtc(s) => {
+                        let mut s = s.lock().await;
+                        let (drive_state, next_wakeup) = match s.drive().await {
+                            Ok(r) => r,
+                            Err(e) => {
+                                tracing::debug!("Session drive error: {e:#}");
+                                break;
+                            }
+                        };
+                        let events = s.drain_input_events();
+                        let kf = s.keyframe_requested;
+                        if kf {
+                            s.keyframe_requested = false;
+                        }
+                        let ready = s.is_dc_open();
+                        (drive_state, events, kf, ready, next_wakeup)
                     }
-                };
-                let events = s.drain_input_events();
-                let kf = s.keyframe_requested;
-                if kf {
-                    s.keyframe_requested = false;
+                    lumen_webrtc::SessionHandle::Ws(s) => {
+                        // WS input arrives on the media socket and is parsed by
+                        // the stream task into the session's input queue.
+                        let events = s.drain_input_events();
+                        let kf = s.take_keyframe_request();
+                        (lumen_webrtc::SessionState::Active, events, kf, true, Instant::now())
+                    }
                 }
-                let dc_open = s.is_dc_open();
-                (drive_state, events, kf, dc_open, next_wakeup)
             };
 
             // Forward input events to compositor (best-effort, don't block).
@@ -451,23 +632,22 @@ fn spawn_drive_task(
                 keyframe_flag.store(true, Ordering::Relaxed);
             }
 
-            // Replay last cursor and clipboard state once when the data channel first opens.
-            if dc_open && !cursor_sent {
+            // Replay last cursor and clipboard state once when the session is
+            // ready to receive control messages.
+            if ready && !cursor_sent {
                 cursor_sent = true;
                 keyframe_flag.store(true, Ordering::Relaxed);
                 if let Some(cursor_json) = last_cursor_json.lock().await.clone() {
-                    if let Some(session) = sessions.get_session(&id).await {
-                        session.lock().await.push_dc_message(cursor_json);
-                    }
+                    session.push_control_message(cursor_json);
+                    session.wake();
                 }
             }
 
-            if dc_open && !clipboard_sent {
+            if ready && !clipboard_sent {
                 clipboard_sent = true;
                 if let Some(clipboard_json) = last_clipboard_json.lock().await.clone() {
-                    if let Some(session) = sessions.get_session(&id).await {
-                        session.lock().await.push_dc_message(clipboard_json);
-                    }
+                    session.push_control_message(clipboard_json);
+                    session.wake();
                 }
             }
 
@@ -491,7 +671,7 @@ fn spawn_drive_task(
         // Release any keys the peer was holding when it disconnected, so they
         // don't stay stuck at the compositor level after an abrupt disconnect.
         if let Some(session) = sessions.get_session(&id).await {
-            for ev in session.lock().await.take_pressed_keys() {
+            for ev in session.take_pressed_keys() {
                 let _ = input_tx.try_send(ev);
             }
         }
@@ -775,6 +955,31 @@ mod tests {
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""type":"error""#));
         assert!(json.contains("boom"));
+    }
+
+    #[test]
+    fn ws_transport_message_roundtrips() {
+        // Client → server: bare request and replace flag both parse.
+        let bare: ClientMessage = serde_json::from_str(r#"{"type":"ws_transport"}"#).unwrap();
+        assert!(matches!(bare, ClientMessage::WsTransport { replace: false }));
+        let replacing: ClientMessage =
+            serde_json::from_str(r#"{"type":"ws_transport","replace":true}"#).unwrap();
+        assert!(matches!(replacing, ClientMessage::WsTransport { replace: true }));
+
+        // Server → client response shape.
+        let msg = ServerMessage::WsTransportReady {
+            session_id: "abc".into(),
+            stream_url: "/ws/stream/abc".into(),
+        };
+        let json = serde_json::to_string(&msg).unwrap();
+        assert!(json.contains(r#""type":"ws_transport_ready""#));
+        assert!(json.contains("/ws/stream/abc"));
+    }
+
+    #[test]
+    fn keyframe_request_message_parses() {
+        let msg: ClientMessage = serde_json::from_str(r#"{"type":"keyframe_request"}"#).unwrap();
+        assert!(matches!(msg, ClientMessage::KeyframeRequest));
     }
 
     #[test]

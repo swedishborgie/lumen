@@ -542,7 +542,7 @@ pub fn spawn_haptic_fanout(
                 duration_ms = cmd.duration_ms,
                 "haptic -> browser"
             );
-            session_manager.broadcast_dc_message(json).await;
+            session_manager.broadcast_control_message(json).await;
         }
     });
 }
@@ -754,10 +754,7 @@ pub fn spawn_audio_fanout(
             };
             let sessions = session_manager.all_sessions().await;
             for session in sessions {
-                let mut s = session.lock().await;
-                if let Err(e) = s.push_audio(&packet) {
-                    tracing::debug!("Audio push error: {e:#}");
-                }
+                session.push_audio(&packet);
             }
         }
     });
@@ -799,9 +796,10 @@ pub fn spawn_video_fanout(
             last_fanout_at = Some(tokio::time::Instant::now());
             let sessions = session_manager.all_sessions().await;
             for session in sessions {
-                let mut s = session.lock().await;
-                if let Err(e) = s.push_video(&frame) {
-                    tracing::warn!("Video push error: {e:#}"); // [diag] was debug
+                if !session.push_video(&frame) {
+                    // Transport backpressure (WS queue full, delta dropped):
+                    // force a keyframe so the peer can resync promptly.
+                    tracing::debug!("Video push dropped (backpressure); forcing keyframe");
                 }
             }
             // Yield to the tokio scheduler so each drive task gets a chance to
@@ -838,7 +836,7 @@ pub fn spawn_cursor_fanout(
             };
             let json = cursor_event_to_json(&ev);
             *last_cursor_json_clone.lock().await = Some(json.clone());
-            session_manager.broadcast_dc_message(json).await;
+            session_manager.broadcast_control_message(json).await;
         }
     });
     last_cursor_json
@@ -867,7 +865,7 @@ pub fn spawn_clipboard_fanout(
             let json_opt = clipboard_event_to_json(&ev);
             *last_clipboard_json_clone.lock().await = json_opt.clone();
             if let Some(json) = json_opt {
-                session_manager.broadcast_dc_message(json).await;
+                session_manager.broadcast_control_message(json).await;
             }
         }
     });

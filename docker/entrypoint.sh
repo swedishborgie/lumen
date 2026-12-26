@@ -67,6 +67,19 @@ fi
 # DESKTOP is set at image build time via ARG/ENV; it can be overridden at
 # container run time with -e DESKTOP=kde|labwc.
 DESKTOP="${DESKTOP:-labwc}"
+
+# WebSocket transport is the default in containers: kubernetes pods and load
+# balancers usually cannot carry ICE/UDP, so the browser would burn seconds on
+# a doomed WebRTC attempt before falling back anyway. Set LUMEN_WS_DEFAULT=0 to
+# re-enable WebRTC (with the embedded TURN server) for deployments that can
+# traverse NAT — e.g. plain `podman run --network host` on a LAN.
+if [[ "${LUMEN_WS_DEFAULT:-1}" == "1" ]]; then
+    export LUMEN_WS_DEFAULT=1
+else
+    export LUMEN_WS_DEFAULT=0
+    echo "==> WebRTC/TURN enabled (LUMEN_WS_DEFAULT=0)"
+fi
+
 echo "==> Starting lumen  (Web UI: http://localhost:8080, desktop: $DESKTOP)"
 
 if [ "$DESKTOP" = "kde" ]; then

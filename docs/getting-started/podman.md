@@ -136,7 +136,23 @@ podman run --rm -it \
 
 The embedded TURN server handles NAT traversal automatically. The browser receives TURN credentials via `/api/config` — no manual configuration is required.
 
-To **disable** the TURN server:
+### WebSocket transport (container default)
+
+Container images ship with the **WebSocket transport** enabled by default
+(`LUMEN_WS_DEFAULT=1`). This skips WebRTC and ICE entirely: media travels over
+a single WebSocket connection, which works through Kubernetes ingress, load
+balancers, and reverse proxies that cannot carry UDP. The trade-off is no NAT
+traversal — fine when the container is already reachable (port-forwarded, behind
+a proxy, or on a tailnet), but not for arbitrary NAT.
+
+To re-enable WebRTC with the embedded TURN server (e.g. plain `podman run
+--network host` on a LAN, where ICE/UDP works):
+
+```bash
+podman run ... -e LUMEN_WS_DEFAULT=0 ghcr.io/swedishborgie/lumen:latest-labwc
+```
+
+To **disable** the TURN server while keeping WebRTC:
 
 ```bash
 podman run ... -e LUMEN_TURN_PORT=0 ghcr.io/swedishborgie/lumen:latest-labwc
@@ -175,6 +191,7 @@ podman run --rm -it \
 | `LUMEN_HEIGHT`             | `1080`             | Output height in pixels                                   |
 | `LUMEN_FPS`                | `30.0`             | Target frames per second                                  |
 | `LUMEN_VIDEO_BITRATE_KBPS` | `4000`             | Video encoder target bitrate (kbps)                       |
+| `LUMEN_WS_DEFAULT`         | `1` *(containers)* | `1`: WebSocket-only transport (no WebRTC/TURN). `0`: re-enable WebRTC + TURN |
 
 ---
 

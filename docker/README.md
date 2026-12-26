@@ -118,9 +118,24 @@ this is generally not required.
 
 | Port            | Proto | Purpose                          |
 | --------------- | ----- | -------------------------------- |
-| 8080            | tcp   | lumen HTTP + WebRTC signaling    |
-| 3478            | udp/tcp | embedded TURN (control + relay) |
-| 50000–50010     | udp   | TURN relay data range            |
+| 8080            | tcp   | lumen HTTP + WebSocket media/signaling |
+| 3478            | udp/tcp | embedded TURN (control + relay) — WebRTC mode only |
+| 50000–50010     | udp   | TURN relay data range — WebRTC mode only |
+
+## Transport: WebSocket by default
+
+The images enable the **WebSocket transport** (`LUMEN_WS_DEFAULT=1`) so media
+works through Kubernetes ingress, load balancers, and reverse proxies that
+cannot carry UDP. Only port 8080 is needed in that mode; the TURN ports below
+are unused.
+
+To use WebRTC with the embedded TURN server instead (e.g. `--network host` on a
+LAN where ICE/UDP works), override at run time:
+
+```sh
+podman run -d --name lumen-labwc -p 8080:8080 -p 3478:3478/udp \
+  -e LUMEN_WS_DEFAULT=0 lumen:labwc
+```
 
 ## E2E smoke test
 

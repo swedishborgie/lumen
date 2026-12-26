@@ -337,6 +337,7 @@ async fn main() -> Result<()> {
         api_token: args.auth_api_token,
         ice_servers: turn_setup.ice_servers,
         ice_relay_only: args.ssh,
+        ws_default: args.ws_default,
         desktop_access,
         spaces: desktop.spaces,
         hostname: args.hostname,

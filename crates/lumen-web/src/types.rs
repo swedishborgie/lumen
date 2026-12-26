@@ -102,6 +102,10 @@ pub struct WebServerConfig {
     pub ice_servers: Vec<IceServerConfig>,
     /// Restrict the browser to TURN relay candidates, used for SSH forwarding.
     pub ice_relay_only: bool,
+    /// Make WebSocket the default (and only) transport: `/api/config`
+    /// advertises `websocket`-only, SDP offers are rejected, and the browser
+    /// client skips RTCPeerConnection entirely. Set from `--ws-default`.
+    pub ws_default: bool,
     /// Require a trusted signaling origin and one viewer for an attached desktop.
     pub desktop_access: Option<crate::DesktopAccess>,
     /// Workspace commands, if the selected desktop supports them.

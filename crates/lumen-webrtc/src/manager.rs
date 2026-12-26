@@ -26,18 +26,21 @@ impl SessionHandle {
     /// Push one encoded frame to this peer. Returns `false` when the frame
     /// was dropped due to transport backpressure (the caller should force a
     /// keyframe so the peer can resync).
-    pub fn push_video(&self, frame: &lumen_encode::EncodedFrame) -> bool {
+    ///
+    /// Async because the WebRTC variant must take the session's async mutex —
+    /// blocking locks are forbidden inside tokio worker threads.
+    pub async fn push_video(&self, frame: &lumen_encode::EncodedFrame) -> bool {
         match self {
-            Self::WebRtc(s) => s.blocking_lock().push_video(frame).is_ok(),
+            Self::WebRtc(s) => s.lock().await.push_video(frame).is_ok(),
             Self::Ws(s) => s.push_video(frame),
         }
     }
 
     /// Push one Opus packet to this peer.
-    pub fn push_audio(&self, packet: &lumen_audio::OpusPacket) {
+    pub async fn push_audio(&self, packet: &lumen_audio::OpusPacket) {
         match self {
             Self::WebRtc(s) => {
-                let mut s = s.blocking_lock();
+                let mut s = s.lock().await;
                 if let Err(e) = s.push_audio(packet) {
                     tracing::debug!("Audio push error: {e:#}");
                 }
@@ -47,45 +50,38 @@ impl SessionHandle {
     }
 
     /// Queue a data-channel-style JSON message (cursor, clipboard, haptic).
-    pub fn push_control_message(&self, data: Vec<u8>) {
+    pub async fn push_control_message(&self, data: Vec<u8>) {
         match self {
-            Self::WebRtc(s) => s.blocking_lock().push_dc_message(data),
+            Self::WebRtc(s) => s.lock().await.push_dc_message(data),
             Self::Ws(s) => s.push_control_message(Bytes::from(data)),
         }
     }
 
-    /// Whether the peer is ready to receive control messages.
-    pub fn is_ready(&self) -> bool {
-        match self {
-            Self::WebRtc(s) => s.blocking_lock().is_dc_open(),
-            // The WS transport is ready as soon as it exists; the stream task
-            // guarantees delivery ordering with media anyway.
-            Self::Ws(_) => true,
-        }
-    }
-
     /// Wake the transport's drive loop (used after queuing control messages).
-    pub fn wake(&self) {
+    pub async fn wake(&self) {
         match self {
-            Self::WebRtc(s) => s.blocking_lock().video_notify().notify_one(),
+            // WebRTC: str0m output is only polled by the drive task; notify it
+            // so queued `pending_dc_out` messages flush without waiting for the
+            // next tick. Async lock because this may run in a tokio worker.
+            Self::WebRtc(s) => s.lock().await.video_notify().notify_one(),
             Self::Ws(s) => s.wake(),
         }
     }
 
     /// Drain input events received from the browser (both transports parse
     /// the same JSON schema).
-    pub fn drain_input_events(&self) -> Vec<lumen_compositor::InputEvent> {
+    pub async fn drain_input_events(&self) -> Vec<lumen_compositor::InputEvent> {
         match self {
-            Self::WebRtc(s) => s.blocking_lock().drain_input_events(),
+            Self::WebRtc(s) => s.lock().await.drain_input_events(),
             Self::Ws(s) => s.drain_input_events(),
         }
     }
 
     /// Synthetic key-release events for keys still held down, called when a
     /// session ends so the compositor never sees stuck keys.
-    pub fn take_pressed_keys(&self) -> Vec<lumen_compositor::InputEvent> {
+    pub async fn take_pressed_keys(&self) -> Vec<lumen_compositor::InputEvent> {
         match self {
-            Self::WebRtc(s) => s.blocking_lock().take_pressed_keys(),
+            Self::WebRtc(s) => s.lock().await.take_pressed_keys(),
             Self::Ws(s) => s.take_pressed_keys(),
         }
     }
@@ -179,15 +175,21 @@ impl SessionManager {
 
     /// Send a data-channel-style message to every connected session.
     pub async fn broadcast_control_message(&self, data: Vec<u8>) {
-        let sessions = self.sessions.lock().await;
-        for session in sessions.values() {
-            session.push_control_message(data.clone());
-            session.wake();
+        // Snapshot the handles first and release the map lock before touching
+        // individual sessions. Locking a session while holding the map lock
+        // would invert the order used everywhere else (drive loop: session
+        // lock → get_session), risking deadlock.
+        let sessions = self.sessions.lock().await.values().cloned().collect::<Vec<_>>();
+        for session in sessions {
+            session.push_control_message(data.clone()).await;
+            session.wake().await;
         }
     }
 }
 
 #[cfg(test)]
+// Test code may use unwrap/expect freely — a failed assertion should panic.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

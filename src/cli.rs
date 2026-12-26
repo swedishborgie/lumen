@@ -173,6 +173,14 @@ pub struct Args {
         default_value = "stun:stun.l.google.com:19302"
     )]
     pub ice_servers: String,
+
+    // ── Transport selection ───────────────────────────────────────────────
+    /// Make the WebSocket fallback transport the default and disable WebRTC
+    /// entirely. The server advertises `websocket`-only in `/api/config`,
+    /// rejects SDP offers, and skips TURN setup. Useful when ICE/TURN cannot
+    /// succeed (locked-down networks) or for latency-insensitive deployments.
+    #[arg(long, env = "LUMEN_WS_DEFAULT")]
+    pub ws_default: bool,
     /// Comma-separated extra local IPs to advertise as ICE host candidates
     /// (e.g. a tailnet address), in addition to the auto-detected LAN IP.
     #[arg(long, env = "LUMEN_EXTRA_CANDIDATE_IPS", default_value_t = String::new())]

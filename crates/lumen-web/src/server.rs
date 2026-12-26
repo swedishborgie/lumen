@@ -41,6 +41,7 @@ impl WebServer {
             resize_tx: self.config.resize_tx.clone(),
             ice_servers: self.config.ice_servers.clone(),
             ice_relay_only: self.config.ice_relay_only,
+            ws_default: self.config.ws_default,
             desktop_viewer: self
                 .config
                 .desktop_access
@@ -328,6 +329,7 @@ mod tests {
             api_token: None,
             ice_servers: vec![],
             ice_relay_only: false,
+            ws_default: false,
             desktop_access: None,
             spaces: None,
             hostname: "testhost".into(),

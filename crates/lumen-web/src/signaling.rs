@@ -44,6 +44,9 @@ pub struct SignalingState {
     pub ice_servers: Vec<crate::types::IceServerConfig>,
     /// Restrict the browser to TURN relay candidates, used for SSH forwarding.
     pub ice_relay_only: bool,
+    /// WebSocket-only mode: advertise `websocket`-only transports and reject
+    /// SDP offers (see [`crate::types::WebServerConfig::ws_default`]).
+    pub ws_default: bool,
     pub desktop_viewer: Option<DesktopViewer>,
     /// Sender for workspace list/switch requests, when the attached desktop
     /// backend supports them. Named `spaces` because that is the wire-protocol
@@ -176,12 +179,19 @@ pub async fn config_handler(
 ) -> axum::response::Json<serde_json::Value> {
     let ice = serde_json::to_value(&state.ice_servers).unwrap_or(serde_json::json!([]));
     let caps = state.capabilities_rx.borrow().clone();
+    // WebSocket-only mode: advertise just the fallback transport so clients
+    // skip WebRTC entirely (see --ws-default).
+    let transports = if state.ws_default {
+        vec!["websocket".to_string()]
+    } else {
+        vec!["webrtc".to_string(), "websocket".to_string()]
+    };
     axum::response::Json(serde_json::json!({
         "iceServers": ice,
         "iceTransportPolicy": if state.ice_relay_only { "relay" } else { "all" },
         "hostname": state.hostname,
         "spaces": state.spaces.is_some(),
-        "transports": ["webrtc", "websocket"],
+        "transports": transports,
         "capabilities": {
             "codecs": caps.supported_codecs,
             "currentCodec": caps.current_codec,
@@ -374,6 +384,12 @@ async fn handle_socket(mut socket: WebSocket, state: SignalingState) {
 
                 match client_msg {
                     ClientMessage::Offer { sdp } => {
+                        // In WebSocket-only mode WebRTC is disabled entirely;
+                        // any offer is rejected rather than negotiated.
+                        if state.ws_default {
+                            send_error(&mut socket, "WebRTC is disabled on this server (--ws-default)").await;
+                            continue;
+                        }
                         if state.desktop_viewer.is_some() && session_id.is_some() {
                             send_error(&mut socket, "Reconnect before starting another desktop session").await;
                             continue;
@@ -654,16 +670,16 @@ fn spawn_drive_task(
                 cursor_sent = true;
                 keyframe_flag.store(true, Ordering::Relaxed);
                 if let Some(cursor_json) = last_cursor_json.lock().await.clone() {
-                    session.push_control_message(cursor_json);
-                    session.wake();
+                    session.push_control_message(cursor_json).await;
+                    session.wake().await;
                 }
             }
 
             if ready && !clipboard_sent {
                 clipboard_sent = true;
                 if let Some(clipboard_json) = last_clipboard_json.lock().await.clone() {
-                    session.push_control_message(clipboard_json);
-                    session.wake();
+                    session.push_control_message(clipboard_json).await;
+                    session.wake().await;
                 }
             }
 
@@ -687,7 +703,7 @@ fn spawn_drive_task(
         // Release any keys the peer was holding when it disconnected, so they
         // don't stay stuck at the compositor level after an abrupt disconnect.
         if let Some(session) = sessions.get_session(&id).await {
-            for ev in session.take_pressed_keys() {
+            for ev in session.take_pressed_keys().await {
                 let _ = input_tx.try_send(ev);
             }
         }
@@ -1058,6 +1074,7 @@ fn test_signaling_state() -> SignalingState {
             credential: None,
         }],
         ice_relay_only: false,
+        ws_default: false,
         desktop_viewer: None,
         spaces: None,
         https: false,
@@ -1093,6 +1110,33 @@ mod handler_tests {
         assert!(body["iceServers"].is_array());
         assert_eq!(body["capabilities"]["currentCodec"], "h264");
         assert!((body["capabilities"]["fps"].as_f64().unwrap() - 30.0).abs() < f64::EPSILON);
+    }
+
+    #[tokio::test]
+    async fn config_handler_ws_default_advertises_websocket_only() {
+        let mut state = test_signaling_state();
+        state.ws_default = true;
+        let resp = config_handler(axum::extract::State(state)).await;
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_response().into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["transports"], serde_json::json!(["websocket"]));
+    }
+
+    #[tokio::test]
+    async fn config_handler_default_advertises_both_transports() {
+        let state = test_signaling_state();
+        let resp = config_handler(axum::extract::State(state)).await;
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_response().into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["transports"], serde_json::json!(["webrtc", "websocket"]));
     }
 
     #[tokio::test]

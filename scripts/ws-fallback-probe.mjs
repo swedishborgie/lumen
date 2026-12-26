@@ -11,18 +11,23 @@
  *
  * Usage:
  *   node scripts/ws-fallback-probe.mjs --url http://127.0.0.1:8090 [--port 9334]
+ *
+ * Pass --ws-only when the server runs with --ws-default (transports =
+ * ["websocket"]): the client skips RTCPeerConnection entirely, so no
+ * connectionState patching is needed.
  */
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import WebSocket from 'ws';
 
 function parseArgs(argv) {
-  const args = { port: 9334, duration: 20000 };
+  const args = { port: 9334, duration: 20000, wsOnly: false };
   for (let i = 0; i < argv.length; i++) {
     switch (argv[i]) {
       case '--url': args.url = argv[++i]; break;
       case '--port': args.port = Number(argv[++i]); break;
       case '--duration': args.duration = Number(argv[++i]); break;
+      case '--ws-only': args.wsOnly = true; break;
       default: break;
     }
   }
@@ -101,24 +106,28 @@ async function main() {
   await cdp.send('Page.enable');
   await cdp.send('Runtime.enable');
 
-  // Force ICE to fail instantly: replace RTCPeerConnection with a stub whose
-  // connectionState goes straight to 'failed'. The client's fallback logic
-  // then takes over without waiting for real ICE timeouts.
-  const forceFail = `(() => {
-    const OrigPC = window.RTCPeerConnection;
-    window.RTCPeerConnection = function(...a) {
-      const pc = new OrigPC(...a);
-      // After construction, immediately report failure.
-      setTimeout(() => {
-        Object.defineProperty(pc, 'connectionState', { get: () => 'failed' });
-        pc.onconnectionstatechange?.({ target: pc });
-      }, 100);
-      return pc;
-    };
-    window.RTCPeerConnection.prototype = OrigPC.prototype;
-    return 'patched';
-  })()`;
-  await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: forceFail });
+  if (!args.wsOnly) {
+    // Force ICE to fail instantly: replace RTCPeerConnection with a stub whose
+    // connectionState goes straight to 'failed'. The client's fallback logic
+    // then takes over without waiting for real ICE timeouts.
+    const forceFail = `(() => {
+      const OrigPC = window.RTCPeerConnection;
+      window.RTCPeerConnection = function(...a) {
+        const pc = new OrigPC(...a);
+        // After construction, immediately report failure.
+        setTimeout(() => {
+          Object.defineProperty(pc, 'connectionState', { get: () => 'failed' });
+          pc.onconnectionstatechange?.({ target: pc });
+        }, 100);
+        return pc;
+      };
+      window.RTCPeerConnection.prototype = OrigPC.prototype;
+      return 'patched';
+    })()`;
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: forceFail });
+  } else {
+    console.log('[probe] ws-only mode: server advertises websocket-only; no RTCPeerConnection patch');
+  }
 
   console.log(`[probe] navigating to ${args.url}`);
   await cdp.send('Page.navigate', { url: args.url });

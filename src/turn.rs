@@ -47,6 +47,17 @@ pub struct TurnSetup {
 
 /// Start the embedded TURN server (when enabled) and build the ICE server list.
 pub async fn setup(args: &Args) -> Result<TurnSetup> {
+    // WebSocket-only mode disables WebRTC entirely — no TURN server, no ICE
+    // servers to advertise. The browser client never creates a peer connection.
+    if args.ws_default {
+        tracing::info!("--ws-default set; skipping TURN/ICE setup (WebSocket-only transport)");
+        return Ok(TurnSetup {
+            client_config: None,
+            ice_servers: Vec::new(),
+            _server: None,
+        });
+    }
+
     anyhow::ensure!(
         !(args.ssh || args.turn_tcp) || args.turn_port != 0,
         "--ssh and --turn-tcp require an enabled TURN server (--turn-port must be nonzero)"

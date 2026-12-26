@@ -245,11 +245,14 @@ export class LumenClient extends EventTarget {
     // when the embedded TURN server is enabled).
     this.#setStatus('Fetching ICE configuration\u2026');
     let rtcConfig;
+    // Raw /api/config payload; needed after the try block (e.g. transports).
+    let serverConfig = null;
     log.debug('ice-config', 'Fetching ICE server config from /api/config');
     try {
       const response = await fetch('/api/config');
       if (!response.ok) throw new Error(`ICE configuration request failed (${response.status})`);
       const cfg = await response.json();
+      serverConfig = cfg;
       rtcConfig = peerConnectionConfig(cfg);
       this.#spacesEnabled = cfg.spaces === true;
       log.info('ice-config', `Using ${rtcConfig.iceServers.length} ICE server(s), policy ${rtcConfig.iceTransportPolicy}`);
@@ -265,6 +268,14 @@ export class LumenClient extends EventTarget {
       log.error('ice-config', 'Could not load ICE configuration:', e);
       this.disconnect();
       this.#setStatus(`Connection failed: ${e.message}`);
+      return;
+    }
+
+    // WebSocket-only server (--ws-default): skip RTCPeerConnection entirely
+    // and go straight to the fallback transport.
+    if (Array.isArray(serverConfig?.transports) && !serverConfig.transports.includes('webrtc')) {
+      log.info('ice-config', 'Server advertises websocket-only transports; skipping WebRTC');
+      await this.#startWsFallback();
       return;
     }
 

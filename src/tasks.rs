@@ -754,7 +754,7 @@ pub fn spawn_audio_fanout(
             };
             let sessions = session_manager.all_sessions().await;
             for session in sessions {
-                session.push_audio(&packet);
+                session.push_audio(&packet).await;
             }
         }
     });
@@ -796,7 +796,7 @@ pub fn spawn_video_fanout(
             last_fanout_at = Some(tokio::time::Instant::now());
             let sessions = session_manager.all_sessions().await;
             for session in sessions {
-                if !session.push_video(&frame) {
+                if !session.push_video(&frame).await {
                     // Transport backpressure (WS queue full, delta dropped):
                     // force a keyframe so the peer can resync promptly.
                     tracing::debug!("Video push dropped (backpressure); forcing keyframe");

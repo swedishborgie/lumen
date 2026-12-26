@@ -151,6 +151,16 @@ next keyframe — cheap, since `is_keyframe` is on every frame).
 the same at stream-open (not at signaling time) so we don't encode for a
 client that never opens the media socket. Remove on stream close.
 
+**Implemented as of the cleanup pass:** `ws_transport` negotiation registers
+the session as `SessionHandle::WsPending` (no peer-count increment). The
+`/ws/stream/{id}` handler claims it (`claim_ws_session`) only after validating
+a single-use `?token=*** minted on the signaling socket — tokens are required
+because browsers cannot attach auth headers to a WebSocket handshake, and the
+session UUID alone should not be the only secret. Tokens are consumed on use,
+so a leaked URL cannot reconnect. Sessions still unclaimed after
+`WS_PENDING_SESSION_TTL` (60 s) are reaped by a background task in
+`WebServer::run`, keeping `peer_count` honest.
+
 ## Effort estimate
 
 - `SessionHandle` refactor in manager + fan-out tasks: ~1 day, mechanical.

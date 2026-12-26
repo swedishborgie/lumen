@@ -329,10 +329,29 @@ async fn e2e_ws_fallback_media_stream() {
     let session_id = reply["session_id"].as_str().unwrap_or("");
     let stream_url = reply["stream_url"].as_str().unwrap_or("");
     assert!(!session_id.is_empty(), "expected a session id");
-    assert!(stream_url.starts_with("/ws/stream/"), "unexpected stream_url: {stream_url}");
+    assert!(
+        stream_url.starts_with("/ws/stream/"),
+        "unexpected stream_url: {stream_url}"
+    );
+    // The URL must carry the single-use auth token; browsers cannot attach
+    // headers to a WS handshake, so the query parameter is the credential.
+    assert!(
+        stream_url.contains("?token="),
+        "stream_url missing auth token: {stream_url}"
+    );
 
-    // Open the binary media socket and collect framed messages.
+    // Auth check: connecting WITHOUT the token must be rejected (401) rather
+    // than serving media to an unauthenticated peer.
     let base = url.trim_end_matches("/ws/signal");
+    let bare_path = stream_url.split('?').next().unwrap_or(stream_url);
+    let unauth_url = format!("{base}{bare_path}");
+    let unauth = tokio_tungstenite::connect_async(&unauth_url).await;
+    assert!(
+        unauth.is_err(),
+        "media WS connected without a token — auth is not enforced"
+    );
+
+    // Open the binary media socket (with token) and collect framed messages.
     let media_url = format!("{base}{stream_url}");
     let (mut media_ws, _) = tokio_tungstenite::connect_async(&media_url)
         .await
@@ -379,11 +398,16 @@ async fn e2e_ws_fallback_media_stream() {
         }
     }
 
-    assert!(video_key > 0, "no video keyframes received over WS fallback");
+    assert!(
+        video_key > 0,
+        "no video keyframes received over WS fallback"
+    );
     assert!(video_delta > 0, "no video deltas received over WS fallback");
     assert_eq!(malformed, 0, "{malformed} malformed frames");
 
-    println!("OK: ws fallback session={session_id} key={video_key} delta={video_delta} audio={audio}");
+    println!(
+        "OK: ws fallback session={session_id} key={video_key} delta={video_delta} audio={audio}"
+    );
 
     // Clean up: closing the media socket removes the session server-side.
     drop(media_ws);

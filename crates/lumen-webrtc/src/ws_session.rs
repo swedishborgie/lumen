@@ -1,12 +1,15 @@
 //! WebSocket media transport — a fallback for WebRTC when ICE/TURN fails.
 //!
-//! A [`WsSession`] owns one browser connection's outbound media queue. The
-//! web layer feeds it encoded frames and Opus packets; the session serializes
-//! them with a small binary framing protocol (see [`encode_message`]) and
-//! hands the resulting bytes to a writer supplied by the transport owner.
+//! A [`WsSession`] owns one browser connection's outbound message queue. The
+//! web layer feeds it encoded frames, Opus packets, and control-plane JSON;
+//! the session serializes video/audio with a small binary framing protocol
+//! (see [`encode_message`]) and hands the resulting bytes to the stream task,
+//! which writes them to the browser's WebSocket.
 //!
 //! Framing keeps video and audio on a single ordered stream so no decoder or
-//! timestamp state has to be synchronized across sockets. Backpressure is
+//! timestamp state has to be synchronized across sockets. Control-plane JSON
+//! (cursor updates, clipboard replay) shares the queue but travels as WS text
+//! frames, keeping it out of the binary media path entirely. Backpressure is
 //! intentionally simple: each session has one bounded queue; when it fills,
 //! delta frames are dropped until the next keyframe. Over TCP (WebSocket) a
 //! full send buffer means the network cannot keep up, and dropping deltas is
@@ -18,8 +21,9 @@ use std::sync::{Arc, Mutex};
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use lumen_audio::OpusPacket;
-use lumen_compositor::InputEvent;
 use lumen_encode::EncodedFrame;
+
+use crate::input_tracker::InputTracker;
 
 /// Maximum number of outbound messages buffered for one session.
 /// At ~100 KB/keyframe this caps memory at a few MB even on slow links.
@@ -68,8 +72,15 @@ pub fn encode_message(kind: FrameKind, pts_ms: u64, payload: &[u8]) -> Bytes {
 /// A message decoded from the wire format.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaMessage {
-    Video { kind: FrameKind, pts_ms: u64, data: Bytes },
-    Audio { pts_ms: u64, data: Bytes },
+    Video {
+        kind: FrameKind,
+        pts_ms: u64,
+        data: Bytes,
+    },
+    Audio {
+        pts_ms: u64,
+        data: Bytes,
+    },
 }
 
 /// Decode one wire message. Returns `None` for truncated or unknown-kind
@@ -84,50 +95,68 @@ pub fn decode_message(bytes: &[u8]) -> Option<MediaMessage> {
     // `get_u32` advanced `cur` by 4; what remains is the payload.
     let payload = Bytes::copy_from_slice(cur);
     match kind {
-        FrameKind::AudioOpus => Some(MediaMessage::Audio { pts_ms, data: payload }),
-        FrameKind::VideoKey | FrameKind::VideoDelta => {
-            Some(MediaMessage::Video { kind, pts_ms, data: payload })
-        }
+        FrameKind::AudioOpus => Some(MediaMessage::Audio {
+            pts_ms,
+            data: payload,
+        }),
+        FrameKind::VideoKey | FrameKind::VideoDelta => Some(MediaMessage::Video {
+            kind,
+            pts_ms,
+            data: payload,
+        }),
     }
 }
 
-/// Sink abstraction so the session can be tested without a live socket.
-///
-/// Implementations forward bytes to the browser; `Err` means the connection
-/// is gone and the session should be torn down.
-pub trait WsSink: Send + Sync {
-    /// Queue-or-send one already-framed message. Must not block indefinitely;
-    /// a stalled sink simply stops being polled by the drive loop.
-    fn send(&self, frame: Bytes) -> Result<(), String>;
+/// One queued outbound message. Media frames are serialized on push; control
+/// JSON stays raw and is sent as a WS text frame so the client can route it
+/// through the same path as data-channel messages.
+#[derive(Debug)]
+pub enum OutMessage {
+    /// Pre-framed binary media (see [`encode_message`]).
+    Media(Bytes),
+    /// Control-plane JSON (cursor, clipboard, haptic). Sent as WS text.
+    Control(Bytes),
 }
 
 /// Per-session state shared between the web layer (fan-out, input parsing)
 /// and the transport task (socket drain).
 pub struct WsSession {
+    /// Creation time, used by the manager to reap sessions whose media
+    /// socket never opened (see `SessionManager::expire_pending`).
+    created_at: std::time::Instant,
     /// Bounded outbound queue of framed messages.
-    queue: Mutex<VecDeque<Bytes>>,
-    /// Set when the queue was full at least once since last check; the web
-    /// layer uses it to know a keyframe is pending delivery.
-    dropped_deltas: AtomicBool,
-    /// Input events received from the browser, drained by the input pump.
-    input_events: Mutex<Vec<InputEvent>>,
-    /// Scancodes currently held down, for key-release synthesis on disconnect.
-    pressed_keys: Mutex<std::collections::HashSet<u32>>,
+    queue: Mutex<VecDeque<OutMessage>>,
+    /// Input events received from the browser, with pressed-key bookkeeping.
+    tracker: InputTracker,
     /// Set when the browser asks for a keyframe (mirrors str0m's PLI path).
     keyframe_requested: AtomicBool,
     /// Notified whenever new media is queued or input arrives.
-    notify: tokio::sync::Notify,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl WsSession {
+    /// When this session was created (monotonic clock).
+    pub fn created_at(&self) -> std::time::Instant {
+        self.created_at
+    }
+
+    /// Cloneable handle to the internal wake-up notifier. Tasks that need to
+    /// `select!` on "session has work" (e.g. the signaling drive loop) clone
+    /// this once and await `.notified()` per iteration — every push site in
+    /// this module fires it.
+    pub fn notify_handle(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.notify)
+    }
 }
 
 impl WsSession {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
+            created_at: std::time::Instant::now(),
             queue: Mutex::new(VecDeque::new()),
-            dropped_deltas: AtomicBool::new(false),
-            input_events: Mutex::new(Vec::new()),
-            pressed_keys: Mutex::new(std::collections::HashSet::new()),
+            tracker: InputTracker::new(),
             keyframe_requested: AtomicBool::new(false),
-            notify: tokio::sync::Notify::new(),
+            notify: Arc::new(tokio::sync::Notify::new()),
         })
     }
 
@@ -135,8 +164,8 @@ impl WsSession {
     /// backed up; the next keyframe always goes through so the client can
     /// resync as soon as capacity allows.
     ///
-    /// Returns `false` when a delta was dropped (caller should force a
-    /// keyframe); `true` when the frame was queued.
+    /// Returns `false` when a delta was dropped (the transport should request
+    /// a keyframe from the encoder); `true` when the frame was queued.
     pub fn push_video(&self, frame: &EncodedFrame) -> bool {
         let kind = if frame.is_keyframe {
             FrameKind::VideoKey
@@ -144,24 +173,26 @@ impl WsSession {
             FrameKind::VideoDelta
         };
         let msg = encode_message(kind, frame.pts_ms, &frame.data);
-        self.enqueue(msg, kind == FrameKind::VideoKey)
+        self.enqueue(OutMessage::Media(msg), kind == FrameKind::VideoKey)
     }
 
     /// Queue a control-plane JSON message (cursor update, clipboard replay,
     /// haptic command). Control messages share the media queue so ordering
-    /// against keyframes is preserved, but they are never dropped: they are
-    /// small and latency-insensitive compared to video.
-    pub fn push_control_message(&self, data: Bytes) {
+    /// against keyframes is preserved, but they are never dropped by the
+    /// delta-drop rule: they are small and latency-insensitive compared to
+    /// video. They bypass the hard cap only up to a generous bound so a stuck
+    /// transport cannot grow memory without limit.
+    pub fn push_control_message(&self, data: Vec<u8>) {
         let mut queue = match self.queue.lock() {
             Ok(q) => q,
+            // A poisoned lock still holds a usable queue; dropping one control
+            // message adds no new failure mode versus panicking.
             Err(poisoned) => poisoned.into_inner(),
         };
-        // Control messages bypass the hard cap only up to a generous bound so
-        // a stuck transport cannot grow memory without limit.
         if queue.len() >= MAX_QUEUE_MESSAGES * 4 {
             return;
         }
-        queue.push_back(data);
+        queue.push_back(OutMessage::Control(Bytes::from(data)));
         drop(queue);
         self.notify.notify_one();
     }
@@ -170,81 +201,43 @@ impl WsSession {
     /// dropped when the queue is completely full.
     pub fn push_audio(&self, packet: &OpusPacket) {
         let msg = encode_message(FrameKind::AudioOpus, packet.pts_samples / 48, &packet.data);
-        let mut queue = match self.queue.lock() {
-            Ok(q) => q,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if queue.len() >= MAX_QUEUE_MESSAGES {
-            self.dropped_deltas.store(true, Ordering::Relaxed);
-            return;
-        }
-        queue.push_back(msg);
-        drop(queue);
-        self.notify.notify_one();
+        self.enqueue(OutMessage::Media(msg), false);
     }
 
-    /// Drain framed messages for the transport task.
-    pub fn drain_frames(&self) -> Vec<Bytes> {
+    /// Drain queued messages for the transport task.
+    pub fn drain_frames(&self) -> Vec<OutMessage> {
         let mut queue = match self.queue.lock() {
             Ok(q) => q,
+            // A poisoned lock still holds a usable queue; draining it keeps
+            // the stream task alive instead of stalling all media.
             Err(poisoned) => poisoned.into_inner(),
         };
         queue.drain(..).collect()
     }
 
-    /// True when delta frames were dropped because the queue was full. The
-    /// caller should force a keyframe and clear via [`take_dropped`].
-    pub fn take_dropped(&self) -> bool {
-        self.dropped_deltas.swap(false, Ordering::Relaxed)
-    }
-
     /// Parse inbound JSON input events (same schema as the WebRTC data
-    /// channel) and track pressed keys for release synthesis.
-    pub fn push_input_json(&self, json: &str) {
-        match serde_json::from_str::<InputEvent>(json) {
-            Ok(ev) => {
-                if let InputEvent::KeyboardKey { scancode, state } = ev {
-                    let mut keys = match self.pressed_keys.lock() {
-                        Ok(k) => k,
-                        Err(poisoned) => poisoned.into_inner(),
-                    };
-                    if state == 1 {
-                        keys.insert(scancode);
-                    } else {
-                        keys.remove(&scancode);
-                    }
-                }
-                if let Ok(mut events) = self.input_events.lock() {
-                    events.push(ev);
-                }
-            }
-            Err(e) => tracing::warn!("WS input parse error: {e}"),
-        }
+    /// channel) and track pressed keys for release synthesis on disconnect.
+    pub async fn push_input_json(&self, json: &str) {
+        self.tracker.push_json(json).await;
         self.notify.notify_one();
     }
 
     /// Drain input events for forwarding to the compositor.
-    pub fn drain_input_events(&self) -> Vec<InputEvent> {
-        match self.input_events.lock() {
-            Ok(mut events) => std::mem::take(&mut events),
-            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
-        }
+    pub async fn drain_input_events(&self) -> Vec<lumen_compositor::InputEvent> {
+        self.tracker.drain_events().await
     }
 
     /// Synthetic key-release events for keys still held down (abrupt disconnect).
-    pub fn take_pressed_keys(&self) -> Vec<InputEvent> {
-        match self.pressed_keys.lock() {
-            Ok(mut keys) => std::mem::take(&mut *keys)
-                .into_iter()
-                .map(|scancode| InputEvent::KeyboardKey { scancode, state: 0 })
-                .collect(),
-            Err(_poisoned) => Vec::new(),
-        }
+    pub async fn take_pressed_keys(&self) -> Vec<lumen_compositor::InputEvent> {
+        self.tracker.take_pressed_keys().await
     }
 
-    /// Record a keyframe request from the browser.
+    /// Record a keyframe request from the browser. Also wakes any task
+    /// waiting on [`Self::wait_for_work`] so the drive loop forwards the
+    /// request to the encoder without waiting for its next tick.
     pub fn request_keyframe(&self) {
         self.keyframe_requested.store(true, Ordering::Relaxed);
+        self.notify.notify_one();
     }
 
     /// Consume the keyframe-request flag.
@@ -264,9 +257,11 @@ impl WsSession {
 
     /// Enqueue a framed message with drop-policy. Keyframes bypass the delta
     /// drop rule but still respect the hard queue cap.
-    fn enqueue(&self, msg: Bytes, is_keyframe: bool) -> bool {
+    fn enqueue(&self, msg: OutMessage, is_keyframe: bool) -> bool {
         let mut queue = match self.queue.lock() {
             Ok(q) => q,
+            // A poisoned lock still holds a usable queue; enqueuing one more
+            // message adds no new failure mode versus panicking.
             Err(poisoned) => poisoned.into_inner(),
         };
         if queue.len() >= MAX_QUEUE_MESSAGES {
@@ -274,7 +269,6 @@ impl WsSession {
             // even then only by evicting the oldest entries. In practice the
             // transport drains far faster than the encoder produces.
             if !is_keyframe {
-                self.dropped_deltas.store(true, Ordering::Relaxed);
                 return false;
             }
             while queue.len() >= MAX_QUEUE_MESSAGES {
@@ -292,22 +286,12 @@ impl Default for WsSession {
     fn default() -> Self {
         // `new` returns Arc; construct fields directly for Default.
         Self {
+            created_at: std::time::Instant::now(),
             queue: Mutex::new(VecDeque::new()),
-            dropped_deltas: AtomicBool::new(false),
-            input_events: Mutex::new(Vec::new()),
-            pressed_keys: Mutex::new(std::collections::HashSet::new()),
+            tracker: InputTracker::new(),
             keyframe_requested: AtomicBool::new(false),
-            notify: tokio::sync::Notify::new(),
+            notify: Arc::new(tokio::sync::Notify::new()),
         }
-    }
-}
-
-/// Sink that logs and drops — used when no transport task is attached yet.
-pub struct NullSink;
-
-impl WsSink for NullSink {
-    fn send(&self, _frame: Bytes) -> Result<(), String> {
-        Ok(())
     }
 }
 
@@ -317,6 +301,7 @@ impl WsSink for NullSink {
 mod tests {
     use super::*;
     use bytes::Bytes;
+    use lumen_compositor::InputEvent;
     use lumen_encode::VideoCodec;
     use std::time::Instant;
 
@@ -387,14 +372,26 @@ mod tests {
         s.push_video(&frame(false, 116, 10));
         let frames = s.drain_frames();
         assert_eq!(frames.len(), 2);
-        assert_eq!(decode_message(&frames[0]).unwrap(), MediaMessage::Video {
-            kind: FrameKind::VideoKey,
-            pts_ms: 100,
-            data: Bytes::from(vec![0xAA; 10]),
-        });
+        let OutMessage::Media(b) = &frames[0] else {
+            panic!("expected media")
+        };
+        match decode_message(b).unwrap() {
+            MediaMessage::Video { kind, pts_ms, data } => {
+                assert_eq!(kind, FrameKind::VideoKey);
+                assert_eq!(pts_ms, 100);
+                assert_eq!(data, &Bytes::from(vec![0xAA; 10]));
+            }
+            other => panic!("expected video key, got {other:?}"),
+        }
+        let OutMessage::Media(b) = &frames[1] else {
+            panic!("expected media")
+        };
         assert!(matches!(
-            decode_message(&frames[1]).unwrap(),
-            MediaMessage::Video { kind: FrameKind::VideoDelta, .. }
+            decode_message(b).unwrap(),
+            MediaMessage::Video {
+                kind: FrameKind::VideoDelta,
+                ..
+            }
         ));
     }
 
@@ -405,36 +402,47 @@ mod tests {
         for i in 0..(MAX_QUEUE_MESSAGES as u64 + 10) {
             s.push_video(&frame(false, i, 4));
         }
-        assert!(s.take_dropped(), "deltas should be marked dropped");
-        // A keyframe must still get through.
-        s.push_video(&frame(true, 999, 4));
+        // A keyframe must still get through (evicting oldest entries).
+        assert!(s.push_video(&frame(true, 999, 4)));
         let frames = s.drain_frames();
         assert!(!frames.is_empty());
+        let last = frames.last().unwrap();
+        let OutMessage::Media(b) = last else {
+            panic!("expected media")
+        };
         assert!(matches!(
-            decode_message(frames.last().unwrap()).unwrap(),
-            MediaMessage::Video { kind: FrameKind::VideoKey, pts_ms: 999, .. }
+            decode_message(b).unwrap(),
+            MediaMessage::Video {
+                kind: FrameKind::VideoKey,
+                pts_ms: 999,
+                ..
+            }
         ));
     }
 
     #[test]
-    fn push_audio_queue_full_marks_dropped() {
+    fn push_audio_queue_full_is_tolerated() {
         let s = WsSession::new();
         for i in 0..(MAX_QUEUE_MESSAGES as u64 + 1) {
             s.push_video(&frame(false, i, 4));
         }
+        // Full queue: audio is dropped silently (enqueue returns false).
         s.push_audio(&opus(960));
-        assert!(s.take_dropped());
+        let frames = s.drain_frames();
+        assert_eq!(frames.len(), MAX_QUEUE_MESSAGES);
     }
 
-    #[test]
-    fn input_json_parses_and_tracks_pressed_keys() {
+    #[tokio::test]
+    async fn input_json_parses_and_tracks_pressed_keys() {
         let s = WsSession::new();
-        s.push_input_json(r#"{"type":"keyboard_key","scancode":30,"state":1}"#);
-        s.push_input_json(r#"{"type":"pointer_motion_relative","dx":2,"dy":-1}"#);
-        let events = s.drain_input_events();
+        s.push_input_json(r#"{"type":"keyboard_key","scancode":30,"state":1}"#)
+            .await;
+        s.push_input_json(r#"{"type":"pointer_motion_relative","dx":2,"dy":-1}"#)
+            .await;
+        let events = s.drain_input_events().await;
         assert_eq!(events.len(), 2);
         // Key still held → release synthesis on disconnect.
-        let releases = s.take_pressed_keys();
+        let releases = s.take_pressed_keys().await;
         assert_eq!(releases.len(), 1);
         match &releases[0] {
             InputEvent::KeyboardKey { scancode, state } => {
@@ -444,33 +452,49 @@ mod tests {
             other => panic!("expected keyboard release, got {other:?}"),
         }
         // Second call is empty (keys cleared).
-        assert!(s.take_pressed_keys().is_empty());
+        assert!(s.take_pressed_keys().await.is_empty());
     }
 
-    #[test]
-    fn keyup_removes_from_pressed_set() {
+    #[tokio::test]
+    async fn keyup_removes_from_pressed_set() {
         let s = WsSession::new();
-        s.push_input_json(r#"{"type":"keyboard_key","scancode":30,"state":1}"#);
-        s.push_input_json(r#"{"type":"keyboard_key","scancode":30,"state":0}"#);
-        assert!(s.take_pressed_keys().is_empty());
+        s.push_input_json(r#"{"type":"keyboard_key","scancode":30,"state":1}"#)
+            .await;
+        s.push_input_json(r#"{"type":"keyboard_key","scancode":30,"state":0}"#)
+            .await;
+        assert!(s.take_pressed_keys().await.is_empty());
     }
 
     #[tokio::test]
     async fn wait_for_work_wakes_on_push() {
-        let s = WsSession::new();
-        let s2 = Arc::new(WsSession::default());
+        let s = Arc::new(WsSession::default());
         // Notify on a clone-shared session: push from another task.
         let handle = tokio::spawn({
-            let s = Arc::clone(&s2);
+            let s = Arc::clone(&s);
             async move {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 s.push_video(&frame(true, 1, 4));
             }
         });
-        let _ = &s; // silence unused for the direct instance
-        tokio::time::timeout(std::time::Duration::from_secs(1), s2.wait_for_work())
+        tokio::time::timeout(std::time::Duration::from_secs(1), s.wait_for_work())
             .await
             .expect("wait_for_work should wake");
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn keyframe_request_wakes_wait_for_work() {
+        let s = Arc::new(WsSession::default());
+        let handle = tokio::spawn({
+            let s = Arc::clone(&s);
+            async move {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                s.request_keyframe();
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(1), s.wait_for_work())
+            .await
+            .expect("request_keyframe should wake wait_for_work");
         handle.await.unwrap();
     }
 
@@ -484,17 +508,14 @@ mod tests {
     }
 
     #[test]
-    fn null_sink_accepts_everything() {
-        let sink = NullSink;
-        assert!(sink.send(Bytes::from_static(b"x")).is_ok());
-    }
-
-    #[test]
     fn push_video_reports_drop_for_deltas_on_full_queue() {
         let s = WsSession::new();
         // Fill the queue exactly to capacity with deltas (all should queue).
         for i in 0..MAX_QUEUE_MESSAGES {
-            assert!(s.push_video(&frame(false, i as u64, 4)), "delta {i} should queue");
+            assert!(
+                s.push_video(&frame(false, i as u64, 4)),
+                "delta {i} should queue"
+            );
         }
         // Queue is now full; the next delta must be reported as dropped.
         assert!(!s.push_video(&frame(false, 999, 4)));
@@ -509,8 +530,11 @@ mod tests {
             s.push_video(&frame(false, i, 4));
         }
         // Media deltas are being dropped now; control messages still enqueue.
-        s.push_control_message(Bytes::from_static(b"{}"));
+        s.push_control_message(b"{}".to_vec());
         let frames = s.drain_frames();
-        assert!(frames.iter().any(|f| **f == *b"{}"));
+        assert!(frames.iter().any(|f| matches!(
+            f,
+            OutMessage::Control(b) if **b == *b"{}"
+        )));
     }
 }

@@ -70,9 +70,12 @@ describe('webcodecsConfig', () => {
     assert.ok(webcodecsConfig('av1').codec.startsWith('av01'));
   });
 
-  test('returns null for unknown codecs', () => {
+  test('returns null for unknown and unsupported codecs', () => {
     assert.equal(webcodecsConfig('unknown'), null);
     assert.equal(webcodecsConfig(undefined), null);
+    // VP9 is a valid server codec but not decodable over this raw framing;
+    // the config must refuse rather than mislabel it as vp8.
+    assert.equal(webcodecsConfig('vp9'), null);
   });
 
   test('is case-insensitive', () => {
@@ -172,6 +175,37 @@ describe('WsMediaTransport', () => {
     ws.readyState = 3;
     t.send({ type: 'keyframe_request' });
     assert.equal(ws.sent.length, 0);
+    t.close();
+  });
+
+  test('routes text frames as control events, not media frames', async () => {
+    FakeWebSocket.instances = [];
+    globalThis.WebSocket = FakeWebSocket;
+    const t = new WsMediaTransport();
+    const p = t.connect('/ws/stream/x');
+    const ws = FakeWebSocket.instances[0];
+    ws.succeedOpen();
+    await p;
+
+    const controls = [];
+    const frames = [];
+    t.addEventListener('control', (e) => controls.push(e.detail));
+    t.addEventListener('frame', (e) => frames.push(e.detail));
+
+    // Cursor update: server sends control JSON as a TEXT frame.
+    ws.emitMessage(JSON.stringify({ type: 'cursor_update', x: 10, y: 20 }));
+    assert.equal(controls.length, 1);
+    assert.equal(controls[0].type, 'cursor_update');
+    assert.equal(frames.length, 0, 'text frames must not reach the frame handler');
+
+    // Malformed JSON is dropped, never thrown.
+    ws.emitMessage('{not json');
+    assert.equal(controls.length, 1);
+
+    // Binary media still flows to the frame handler only.
+    ws.emitMessage(wire(FRAME_VIDEO_DELTA, 1, new Uint8Array([7])));
+    assert.equal(frames.length, 1);
+    assert.equal(controls.length, 1);
     t.close();
   });
 });

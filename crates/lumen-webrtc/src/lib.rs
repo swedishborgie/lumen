@@ -5,6 +5,7 @@
 //! Decodes inbound WebRTC data-channel messages into `InputEvent`s
 //! for forwarding back to the compositor.
 
+pub mod input_tracker;
 pub mod manager;
 pub mod packetize;
 pub mod session;
@@ -14,4 +15,4 @@ pub mod ws_session;
 pub use manager::{SessionHandle, SessionManager};
 pub use session::{SessionState, WebRtcSession};
 pub use types::{IceServer, SessionConfig, SessionId};
-pub use ws_session::{FrameKind, MediaMessage, WsSession, WsSink, decode_message, encode_message};
+pub use ws_session::{FrameKind, MediaMessage, OutMessage, WsSession, decode_message, encode_message};

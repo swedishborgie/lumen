@@ -276,6 +276,12 @@ export class LumenClient extends EventTarget {
       return;
     }
 
+    // Install the signaling message handler for BOTH transport paths. It must
+    // be wired before either branch diverges: the ws-only path returns early
+    // (below) and would otherwise never receive settings_applied / error /
+    // metrics / spaces messages.
+    this.#ws.onmessage = (evt) => this.#handleSignalMessage(evt);
+
     // WebSocket-only server (--ws-default): skip RTCPeerConnection entirely
     // and go straight to the fallback transport.
     if (Array.isArray(serverConfig?.transports) && !serverConfig.transports.includes('webrtc')) {
@@ -422,40 +428,53 @@ export class LumenClient extends EventTarget {
       this.#ws.send(JSON.stringify(payload));
     }
 
-    this.#ws.onmessage = async (evt) => {
-      const msg = JSON.parse(evt.data);
-      if (msg.type === 'answer') {
-        log.info('answer', `Answer received (session_id: ${msg.session_id})`);
-        this.#sessionId = msg.session_id;
-        log.debug('answer', 'Setting remote description');
-        await this.#pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
-        log.verbose('answer', 'Remote SDP:\n' + msg.sdp);
-        this.#setStatus('Waiting for media…');
-      } else if (msg.type === 'candidate') {
-        log.debug('ice', 'Received ICE candidate from server');
-        log.verbose('ice', 'Server candidate:', msg.candidate);
-        await this.#pc.addIceCandidate({ candidate: msg.candidate });
-        log.debug('ice', 'Remote ICE candidate added');
-      } else if (msg.type === 'error') {
-        log.error('websocket', `Server error: ${msg.message}`);
-        this.#setStatus(`Server error: ${msg.message}`);
-      } else if (msg.type === 'metrics') {
-        this.#onmetrics?.(msg);
-      } else if (msg.type === 'spaces' || msg.type === 'spaces_error') {
-        this.dispatchEvent(new CustomEvent('spaceschange', { detail: msg }));
-      } else if (msg.type === 'settings_applied') {
-        log.info('settings', `Settings applied: codec=${msg.codec} fps=${msg.fps}`);
-        if (this.#capabilities) {
-          this.#capabilities.currentCodec = msg.codec;
-          this.#capabilities.fps = msg.fps;
-        }
-        this.dispatchEvent(new CustomEvent('settingsapplied', { detail: { codec: msg.codec, fps: msg.fps } }));
-      }
-    };
-
     this.#setStatus('Waiting for server answer\u2026');
     log.info('offer', 'Sending SDP offer via WebSocket');
     this.#ws.send(JSON.stringify({ type: 'offer', sdp: offer.sdp }));
+  }
+
+  /**
+   * Handle one signaling-socket message. Installed for both the WebRTC and the
+   * ws-only paths (see connect()); `answer`/`candidate` are WebRTC-only and are
+   * ignored when no peer connection exists.
+   * @param {MessageEvent} evt
+   */
+  async #handleSignalMessage(evt) {
+    const msg = JSON.parse(evt.data);
+    if (msg.type === 'answer') {
+      log.info('answer', `Answer received (session_id: ${msg.session_id})`);
+      this.#sessionId = msg.session_id;
+      log.debug('answer', 'Setting remote description');
+      await this.#pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+      log.verbose('answer', 'Remote SDP:\n' + msg.sdp);
+      this.#setStatus('Waiting for media\u2026');
+    } else if (msg.type === 'candidate') {
+      log.debug('ice', 'Received ICE candidate from server');
+      log.verbose('ice', 'Server candidate:', msg.candidate);
+      await this.#pc.addIceCandidate({ candidate: msg.candidate });
+      log.debug('ice', 'Remote ICE candidate added');
+    } else if (msg.type === 'error') {
+      log.error('websocket', `Server error: ${msg.message}`);
+      this.#setStatus(`Server error: ${msg.message}`);
+    } else if (msg.type === 'metrics') {
+      this.#onmetrics?.(msg);
+    } else if (msg.type === 'spaces' || msg.type === 'spaces_error') {
+      this.dispatchEvent(new CustomEvent('spaceschange', { detail: msg }));
+    } else if (msg.type === 'settings_applied') {
+      log.info('settings', `Settings applied: codec=${msg.codec} fps=${msg.fps}`);
+      const previousCodec = this.#capabilities?.currentCodec;
+      if (this.#capabilities) {
+        this.#capabilities.currentCodec = msg.codec;
+        this.#capabilities.fps = msg.fps;
+      }
+      // A codec change under the WS fallback means the stream now carries a
+      // different encoder output: reconfigure the WebCodecs decoder and ask
+      // for a fresh keyframe so it can resync.
+      if (this.#useWsTransport && msg.codec && msg.codec !== previousCodec) {
+        this.#reconfigureWsDecoder(msg.codec);
+      }
+      this.dispatchEvent(new CustomEvent('settingsapplied', { detail: { codec: msg.codec, fps: msg.fps } }));
+    }
   }
 
   disconnect() {
@@ -697,6 +716,53 @@ export class LumenClient extends EventTarget {
   }
 
   #wsKeyframeSeen = false;
+
+  /**
+   * Reconfigure the WS-fallback VideoDecoder after a server-side codec switch
+   * (the UI's codec selector sends `request_settings`; the server replies with
+   * `settings_applied`). The decoder can only carry one codec at a time, so it
+   * is reset and reconfigured for the new stream. Frames from the old codec
+   * that were still in flight are dropped by the WebCodecs spec; the encoder
+   * restarts with a keyframe (forced on reinit), which resyncs the decoder.
+   *
+   * @param {string} codec - Lumen codec name (h264, h265/hevc, av1, vp9).
+   */
+  #reconfigureWsDecoder(codec) {
+    const cfg = webcodecsConfig(codec);
+    if (!cfg) {
+      // The server switched to a codec this client cannot decode (e.g. VP9,
+      // which the raw WS framing does not support). Drop back to idle so the
+      // UI can surface it, rather than leaving a frozen canvas.
+      log.error('ws-fallback', `Codec '${codec}' not decodable over WS fallback; disconnecting`);
+      this.disconnect();
+      return;
+    }
+    const decoder = this.#videoDecoder;
+    if (!decoder) return;
+    try {
+      decoder.configure({ codec: cfg.codec, optimizeForLatency: true });
+      log.info('ws-fallback', `VideoDecoder reconfigured for codec '${codec}'`);
+    } catch (e) {
+      // Reconfiguring the same config object can throw; a fresh instance is
+      // always acceptable.
+      log.warn('ws-fallback', 'In-place decoder reconfigure failed; recreating:', e);
+      try { decoder.close(); } catch { /* already closed */ }
+      this.#videoDecoder = new VideoDecoder({
+        output: (frame) => this.#renderWsVideoFrame(frame),
+        error: (err) => {
+          log.error('ws-fallback', 'Video decoder error:', err);
+          // Ask for a keyframe; the decoder may resync from it.
+          this.#wsTransport?.send({ type: 'keyframe_request' });
+        },
+      });
+      this.#videoDecoder.configure({ codec: cfg.codec, optimizeForLatency: true });
+    }
+    // The new stream starts with a keyframe; wait for it rather than feeding
+    // stale deltas into the fresh decoder.
+    this.#wsKeyframeSeen = false;
+    this.#wsLastKeyframeRequestMs = 0;
+    this.#wsTransport?.send({ type: 'keyframe_request' });
+  }
 
   /**
    * Render a decoded VideoFrame through the renderer attached by the UI

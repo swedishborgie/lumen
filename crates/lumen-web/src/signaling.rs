@@ -61,6 +61,14 @@ impl StreamTokens {
         token
     }
 
+    /// Mint a token outside the signaling handshake. Only for tests that need
+    /// to drive `/ws/stream/{id}` directly (the browser path gets its token
+    /// from `ws_transport_ready`).
+    #[cfg(test)]
+    pub async fn issue_for_test(&self, id: SessionId) -> String {
+        self.issue(id).await
+    }
+
     /// Validate a presented token. Returns the session id on success and
     /// consumes the token so it cannot be replayed.
     async fn consume(&self, token: &str) -> Option<SessionId> {
@@ -320,6 +328,32 @@ async fn handle_ws_stream(
     session: Arc<lumen_webrtc::WsSession>,
 ) {
     tracing::info!(%id, "WS media stream connected");
+
+    // Deliver anything the drive task already queued for this session before
+    // the media socket opened (replayed cursor/clipboard, early encoder
+    // frames). Without this, those messages sit unread until some later push
+    // wakes wait_for_work(). drain_frames() takes everything atomically; if a
+    // send fails below we break — peer removal already happened at claim time.
+    {
+        let frames = session.drain_frames();
+        for frame in frames {
+            let msg = match frame {
+                OutMessage::Media(b) => axum::extract::ws::Message::Binary(b),
+                OutMessage::Control(b) => match std::str::from_utf8(&b) {
+                    Ok(s) => Message::Text(s.into()),
+                    Err(e) => {
+                        tracing::warn!(%id, "Non-UTF8 control message dropped: {e}");
+                        continue;
+                    }
+                },
+            };
+            if socket.send(msg).await.is_err() {
+                tracing::info!(%id, "WS media stream send failed during initial replay; closing");
+                sessions.remove_session(&id).await;
+                return;
+            }
+        }
+    }
 
     loop {
         tokio::select! {
@@ -1198,7 +1232,7 @@ mod tests {
 
 /// Build a minimal [`SignalingState`] for handler tests.
 #[cfg(test)]
-fn test_signaling_state() -> SignalingState {
+pub(crate) fn test_signaling_state() -> SignalingState {
     let (input_tx, _input_rx) = mpsc::channel(8);
     let (resize_tx, _resize_rx) = mpsc::channel(8);
     let (_cap_tx, cap_rx) =

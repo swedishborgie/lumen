@@ -484,8 +484,18 @@ export class LumenUI {
     });
   }
 
+  /**
+   * The media element that should own pointer lock and fullscreen focus.
+   * Under the WS fallback the <video> is swapped for a canvas (see
+   * #attachWsRenderer); requesting pointer lock on the detached video would
+   * silently fail, so retarget at the live element.
+   */
+  #mediaElement() {
+    return this.#wsCanvas ?? this.#els.video;
+  }
+
   async #enterFullscreen() {
-    const container = this.#els.video.closest('#video-container') ?? this.#els.video;
+    const container = this.#els.videoContainer ?? this.#mediaElement();
     try {
       await container.requestFullscreen({ navigationUI: 'hide' });
     } catch (err) {
@@ -494,14 +504,15 @@ export class LumenUI {
   }
 
   async #handleFullscreenChange() {
-    const { video, btnFullscreen, fullscreenHint } = this.#els;
+    const { btnFullscreen, fullscreenHint } = this.#els;
+    const media = this.#mediaElement();
     if (document.fullscreenElement) {
       // Entered fullscreen — request pointer lock then keyboard lock.
       try {
-        await video.requestPointerLock({ unadjustedMovement: true });
+        await media.requestPointerLock({ unadjustedMovement: true });
       } catch {
         // unadjustedMovement not supported in all browsers; fall back.
-        video.requestPointerLock();
+        media.requestPointerLock();
       }
       // Keyboard Lock: capture OS-level keys (Chromium only, no-op elsewhere).
       await navigator.keyboard?.lock(LumenUI.#LOCKABLE_KEYS).catch(() => {});
@@ -513,17 +524,18 @@ export class LumenUI {
       btnFullscreen.textContent = '⛶ Fullscreen';
       fullscreenHint.classList.remove('visible');
       this.#input.onPointerLockReleased();
-      video.focus();
+      media.focus();
     }
   }
 
   #handlePointerLockChange() {
-    const { video } = this.#els;
-    if (document.pointerLockElement === video) {
-      this.#input.onPointerLockAcquired(
-        video.videoWidth  || 1920,
-        video.videoHeight || 1080,
-      );
+    const media = this.#mediaElement();
+    if (document.pointerLockElement === media) {
+      // The canvas has no intrinsic video size until the first frame decodes;
+      // fall back to the compositor default, matching the old <video> behavior.
+      const vw = media.videoWidth  ?? media.width;
+      const vh = media.videoHeight ?? media.height;
+      this.#input.onPointerLockAcquired(vw || 1920, vh || 1080);
     } else {
       this.#input.onPointerLockReleased();
     }
@@ -899,7 +911,6 @@ export class LumenUI {
     const codecSelect   = document.getElementById('stream-codec-select');
     const fpsSelect     = document.getElementById('stream-fps-select');
     const fpsCustom     = document.getElementById('stream-fps-custom');
-    const section       = document.getElementById('stream-settings-section');
     if (!codecSelect || !fpsSelect) return;
 
     // Restore saved preferences.
@@ -944,20 +955,18 @@ export class LumenUI {
     // Also try immediately in case this is a re-bind after a page navigation.
     applyCapabilities();
 
-    // Disable controls while connected.
-    const updateDisabled = () => {
-      const isConnected = this.#client.state === 'connected';
-      codecSelect.disabled = isConnected;
-      fpsSelect.disabled   = isConnected;
-      fpsCustom.disabled   = isConnected;
-      if (section) section.classList.toggle('settings-disabled', isConnected);
+    // Settings stay editable while connected: a change is persisted and sent
+    // to the server immediately, which reinitializes the encoder (and, under
+    // the WS fallback, reconfigures the client decoder on `settings_applied`).
+    const sendIfConnected = () => {
+      if (this.#client.state !== 'connected') return;
+      this.#client.sendRequestSettings({ codec: codecSelect.value });
     };
-    this.#client.addEventListener('statechange', updateDisabled);
-    updateDisabled();
 
     // Persist codec selection.
     codecSelect.addEventListener('change', () => {
       localStorage.setItem('lumen.codec', codecSelect.value);
+      sendIfConnected();
     });
 
     // FPS select: show/hide custom input.
@@ -966,6 +975,9 @@ export class LumenUI {
       fpsCustom.style.display = isCustom ? '' : 'none';
       if (!isCustom) {
         localStorage.setItem('lumen.fps', fpsSelect.value);
+        if (this.#client.state === 'connected') {
+          this.#client.sendRequestSettings({ fps: parseFloat(fpsSelect.value) });
+        }
       }
     });
 
@@ -973,6 +985,9 @@ export class LumenUI {
       const v = parseFloat(fpsCustom.value);
       if (v >= 1 && v <= 240) {
         localStorage.setItem('lumen.fps', String(v));
+        if (this.#client.state === 'connected') {
+          this.#client.sendRequestSettings({ fps: v });
+        }
       }
     });
   }

@@ -13,8 +13,8 @@ use tower_http::{cors::CorsLayer, trace::TraceLayer};
 use crate::assets::{index_handler, static_file_handler};
 use crate::auth::{basic, bearer, oauth2};
 use crate::signaling::{
-    config_handler, manifest_handler, profile_stats_handler, ws_handler, DesktopViewer,
-    SignalingState,
+    config_handler, manifest_handler, profile_stats_handler, ws_handler, ws_stream_handler,
+    DesktopViewer, SignalingState,
 };
 use crate::types::{AuthConfig, WebServerConfig};
 
@@ -34,6 +34,7 @@ impl WebServer {
         );
         let state = SignalingState {
             sessions: self.config.session_manager.clone(),
+            stream_tokens: crate::signaling::StreamTokens::new(),
             input_tx: self.config.input_tx.clone(),
             keyframe_flag: self.config.keyframe_flag.clone(),
             last_cursor_json: self.config.last_cursor_json.clone(),
@@ -41,6 +42,7 @@ impl WebServer {
             resize_tx: self.config.resize_tx.clone(),
             ice_servers: self.config.ice_servers.clone(),
             ice_relay_only: self.config.ice_relay_only,
+            ws_default: self.config.ws_default,
             desktop_viewer: self
                 .config
                 .desktop_access
@@ -61,9 +63,28 @@ impl WebServer {
 
         let signaling_router = Router::new()
             .route("/ws/signal", get(ws_handler))
+            .route("/ws/stream/{id}", get(ws_stream_handler))
             .route("/api/config", get(config_handler))
             .route("/api/profile/stats", post(profile_stats_handler))
             .with_state(state.clone());
+
+        // Reap WS sessions that were negotiated but never claimed by a media
+        // socket. Without this, a browser that sends `ws_transport` and then
+        // vanishes would keep its pending session (and the drive task that
+        // replays cursor/clipboard into it) alive forever.
+        let reaper_sessions = state.sessions.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+            loop {
+                ticker.tick().await;
+                let expired = reaper_sessions
+                    .expire_pending(crate::signaling::WS_PENDING_SESSION_TTL)
+                    .await;
+                for id in &expired {
+                    tracing::info!(%id, "Reaped unclaimed WebSocket fallback session");
+                }
+            }
+        });
 
         // Public routes that must remain accessible without authentication
         // (service worker and browser PWA installs do not carry auth headers).
@@ -327,6 +348,7 @@ mod tests {
             api_token: None,
             ice_servers: vec![],
             ice_relay_only: false,
+            ws_default: false,
             desktop_access: None,
             spaces: None,
             hostname: "testhost".into(),
@@ -509,6 +531,106 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+    }
+
+    /// Integration test for the WS media-stream bridge: frames queued on a
+    /// pending session *before* the browser opens its media socket (e.g. the
+    /// drive task's cursor/clipboard replay) must be delivered as soon as the
+    /// socket connects, not held back until some later push wakes the loop.
+    #[tokio::test]
+    async fn ws_stream_delivers_frames_queued_before_connect() {
+        // Real router + real TCP listener so axum's WS upgrade runs end to end.
+        let config = test_web_config(AuthConfig::None);
+        let sessions = config.session_manager.clone();
+        let tokens = crate::signaling::StreamTokens::new();
+
+        // Build the state by hand (the signaling helper's session manager is
+        // its own) so the router and this test share one SessionManager.
+        let base = crate::signaling::test_signaling_state();
+        let mut state = base;
+        state.sessions = sessions.clone();
+        state.stream_tokens = tokens.clone();
+
+        let server = WebServer::new(config);
+        let signaling_router = Router::new()
+            .route("/ws/stream/{id}", get(ws_stream_handler))
+            .with_state(state);
+        let app = server
+            .build_app(signaling_router, Router::new())
+            .await
+            .unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        // Create a pending WS session and queue one video frame + one control
+        // message BEFORE any client connects — this is the state the drive task
+        // leaves behind when it replays cursor/clipboard for a not-yet-open
+        // socket.
+        let (id, session) = sessions.create_ws_session().await;
+        let queued_video =
+            lumen_webrtc::encode_message(lumen_webrtc::FrameKind::VideoKey, 42, &[0xAA; 8]);
+        // Stage BOTH messages silently (no notify). This is the exact gap the
+        // initial drain closes: queued messages with no pending wake. The real
+        // drive task's replay pushes cursor/clipboard with a wake, but any
+        // silent enqueue (or direct queue manipulation) leaves the stream loop
+        // asleep with work already queued. Without the initial drain, neither
+        // message is delivered until some later push wakes wait_for_work().
+        let control = b"{\"type\":\"cursor_update\",\"x\":1,\"y\":2}".to_vec();
+        {
+            let mut queue = session.queue_for_test().lock().unwrap();
+            queue.push_back(lumen_webrtc::OutMessage::Media(queued_video.clone()));
+            queue.push_back(lumen_webrtc::OutMessage::Control(bytes::Bytes::from(
+                control,
+            )));
+        }
+
+        let tok = tokens.issue_for_test(id.clone()).await;
+
+        // Connect the media socket.
+        // Concatenated rather than a single format!: a literal `{token}` in a
+        // format! string is parsed as a named-argument reference.
+        let url = format!(
+            "ws://{addr}/ws/stream/{sid}?token=",
+            addr = addr,
+            sid = id.0
+        ) + &tok;
+        use futures_util::StreamExt;
+
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+
+        // The first two messages must be the pre-queued ones, in FIFO order:
+        // video frame first (staged silently), then control message.
+        use tokio_tungstenite::tungstenite::Message;
+        let first = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+            .await
+            .expect("timed out waiting for pre-queued video frame")
+            .unwrap()
+            .unwrap();
+        match first {
+            Message::Binary(b) => assert_eq!(&*b, &*queued_video),
+            other => panic!("expected binary video frame first, got {other:?}"),
+        }
+        let second = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+            .await
+            .expect("timed out waiting for pre-queued control message")
+            .unwrap()
+            .unwrap();
+        match second {
+            Message::Text(t) => assert!(t.contains("cursor_update"), "unexpected: {t}"),
+            other => panic!("expected text control message, got {other:?}"),
+        }
+
+        // Closing the socket must drop the session so peer_count falls.
+        ws.close(None).await.ok();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while sessions.has_session().await {}
+        })
+        .await
+        .expect("session not removed after media socket closed");
     }
 
     #[tokio::test]

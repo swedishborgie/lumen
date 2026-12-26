@@ -48,6 +48,14 @@ export default [
         // Service-worker-specific global (sw.js); harmless to also define for
         // browser files — it is only referenced inside the SW itself.
         self: 'readonly',
+        // WebCodecs / frame-rendering APIs used by the WS fallback transport.
+        // Guarded with typeof at every use site; declared here so no-undef
+        // stays honest without requiring a polyfill reference.
+        VideoDecoder: 'readonly',
+        AudioDecoder: 'readonly',
+        EncodedVideoChunk: 'readonly',
+        EncodedAudioChunk: 'readonly',
+        VideoFrameRenderer: 'readonly',
       },
     },
     rules: {

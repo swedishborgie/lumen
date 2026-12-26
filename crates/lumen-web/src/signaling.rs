@@ -1,21 +1,22 @@
+use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::{
     extract::{
         ws::{Message, WebSocket},
-        State, WebSocketUpgrade,
+        Path, Query, State, WebSocketUpgrade,
     },
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
 use lumen_compositor::InputEvent;
-use lumen_webrtc::{SessionId, SessionManager};
+use lumen_webrtc::{OutMessage, SessionHandle, SessionId, SessionManager};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::{mpsc, Mutex, Semaphore};
 use tokio::time::MissedTickBehavior;
 
 use crate::metrics::{EncoderMetrics, ServerMetrics, SystemMetrics};
@@ -26,10 +27,77 @@ pub struct DesktopViewer {
     pub permit: Arc<Semaphore>,
 }
 
+/// How long a negotiated WS session may stay unclaimed by its media socket
+/// before it is reaped. Bounding this prevents a client that negotiates and
+/// then disappears from keeping `peer_count` above zero (and the encoder
+/// running) forever.
+pub const WS_PENDING_SESSION_TTL: Duration = Duration::from_secs(60);
+
+/// One-time capability token for the `/ws/stream/{id}` media endpoint.
+///
+/// Browsers cannot attach an `Authorization` header to a `WebSocket` handshake,
+/// so the session id alone (a UUID, but guessable in principle and visible in
+/// server logs/proxies) would be the only secret. The signaling socket mints a
+/// random token per negotiated session; the media socket must present it as
+/// `?token=<token>`. Tokens are single-use: presenting one claims the session and
+/// invalidates it, so a leaked URL cannot reconnect.
+#[derive(Default)]
+pub struct StreamTokens {
+    tokens: Mutex<HashMap<String, (SessionId, Instant)>>,
+}
+
+impl StreamTokens {
+    /// Create an empty token store.
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Mint a single-use token for `id` and return it.
+    async fn issue(&self, id: SessionId) -> String {
+        let token = uuid::Uuid::new_v4().to_string();
+        let mut tokens = self.tokens.lock().await;
+        Self::sweep_expired(&mut tokens);
+        tokens.insert(token.clone(), (id, Instant::now() + WS_PENDING_SESSION_TTL));
+        token
+    }
+
+    /// Mint a token outside the signaling handshake. Only for tests that need
+    /// to drive `/ws/stream/{id}` directly (the browser path gets its token
+    /// from `ws_transport_ready`).
+    #[cfg(test)]
+    pub async fn issue_for_test(&self, id: SessionId) -> String {
+        self.issue(id).await
+    }
+
+    /// Validate a presented token. Returns the session id on success and
+    /// consumes the token so it cannot be replayed.
+    async fn consume(&self, token: &str) -> Option<SessionId> {
+        let mut tokens = self.tokens.lock().await;
+        Self::sweep_expired(&mut tokens);
+        let (id, _) = tokens.remove(token)?;
+        Some(id)
+    }
+
+    /// Drop expired entries. Caller must hold the lock.
+    fn sweep_expired(tokens: &mut HashMap<String, (SessionId, Instant)>) {
+        let now = Instant::now();
+        tokens.retain(|_, (_, expires)| *expires > now);
+    }
+}
+
+/// Query parameters for the media WebSocket handshake.
+#[derive(Debug, Deserialize)]
+pub struct StreamQuery {
+    /// Single-use token minted by `ws_transport_ready` on the signaling socket.
+    token: String,
+}
+
 /// Shared state passed to every signaling handler.
 #[derive(Clone)]
 pub struct SignalingState {
     pub sessions: Arc<SessionManager>,
+    /// Single-use tokens gating the `/ws/stream/{id}` media endpoint.
+    pub stream_tokens: Arc<StreamTokens>,
     /// Forwards browser input events to the compositor seat.
     pub input_tx: mpsc::Sender<InputEvent>,
     /// Notifies the encoder task that a keyframe is needed.
@@ -44,6 +112,9 @@ pub struct SignalingState {
     pub ice_servers: Vec<crate::types::IceServerConfig>,
     /// Restrict the browser to TURN relay candidates, used for SSH forwarding.
     pub ice_relay_only: bool,
+    /// WebSocket-only mode: advertise `websocket`-only transports and reject
+    /// SDP offers (see [`crate::types::WebServerConfig::ws_default`]).
+    pub ws_default: bool,
     pub desktop_viewer: Option<DesktopViewer>,
     /// Sender for workspace list/switch requests, when the attached desktop
     /// backend supports them. Named `spaces` because that is the wire-protocol
@@ -100,6 +171,17 @@ enum ClientMessage {
         #[serde(default)]
         fps: Option<f64>,
     },
+    /// Ask the server to start a WebSocket fallback media session.
+    /// The server replies with `ws_transport_ready` carrying the stream URL
+    /// and session ID; the client then connects that socket for media.
+    ///
+    /// `replace`: when true, an existing WebRTC session on this signaling
+    /// connection is torn down first — the browser uses this when ICE failed
+    /// and it is switching transports rather than running both.
+    WsTransport {
+        #[serde(default)]
+        replace: bool,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -125,6 +207,13 @@ enum ServerMessage {
     },
     SpacesError {
         message: String,
+    },
+    /// Response to `ws_transport`: the client should open this WebSocket
+    /// URL (relative to the server) to receive framed media and send input.
+    WsTransportReady {
+        session_id: String,
+        /// Path including the single-use `?token=<uuid>` query parameter.
+        stream_url: String,
     },
 }
 
@@ -157,17 +246,188 @@ pub async fn config_handler(
 ) -> axum::response::Json<serde_json::Value> {
     let ice = serde_json::to_value(&state.ice_servers).unwrap_or(serde_json::json!([]));
     let caps = state.capabilities_rx.borrow().clone();
+    // WebSocket-only mode: advertise just the fallback transport so clients
+    // skip WebRTC entirely (see --ws-default).
+    let transports = if state.ws_default {
+        vec!["websocket".to_string()]
+    } else {
+        vec!["webrtc".to_string(), "websocket".to_string()]
+    };
     axum::response::Json(serde_json::json!({
         "iceServers": ice,
         "iceTransportPolicy": if state.ice_relay_only { "relay" } else { "all" },
         "hostname": state.hostname,
         "spaces": state.spaces.is_some(),
+        "transports": transports,
         "capabilities": {
             "codecs": caps.supported_codecs,
             "currentCodec": caps.current_codec,
             "fps": caps.fps,
         }
     }))
+}
+
+/// WebSocket media endpoint for the fallback transport.
+///
+/// The client obtained `session_id` and a single-use `token` from a
+/// `ws_transport_ready` message on the signaling socket. The token is required
+/// because browsers cannot attach an `Authorization` header to a WebSocket
+/// handshake; it gates the endpoint even if the (UUID) session id leaks.
+/// Presenting the token claims the pending session — incrementing the peer
+/// count and invalidating the token — then this handler bridges framed media
+/// (server → client, binary) and control JSON (server → client, text) plus
+/// JSON input (client → server) for the lifetime of the connection.
+pub async fn ws_stream_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<SignalingState>,
+    headers: HeaderMap,
+    Path(session_id): Path<String>,
+    Query(query): Query<StreamQuery>,
+) -> impl IntoResponse {
+    // Same origin policy as the signaling socket for desktop viewer mode.
+    if let Some(viewer) = state.desktop_viewer.as_ref() {
+        if !viewer.access.allows(&headers, state.https) {
+            tracing::warn!("WS stream refused: unexpected browser origin");
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+
+    // The path id and the token must agree; the token is the credential.
+    let id = match state.stream_tokens.consume(&query.token).await {
+        Some(id) if id.0 == session_id => id,
+        Some(_) => {
+            // Token valid but issued for a different session id — refuse.
+            tracing::warn!("WS stream refused: token/session mismatch");
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        None => {
+            tracing::warn!("WS stream refused: missing, expired, or replayed token");
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+    };
+
+    // Claim the pending session: increments peer_count and transitions it to
+    // streaming. A second connection with a replayed token was already
+    // rejected above; this also rejects an id that is not a WS session.
+    let session = match state.sessions.claim_ws_session(&id).await {
+        Some(s) => s,
+        None => return StatusCode::CONFLICT.into_response(),
+    };
+
+    ws.on_upgrade(move |socket| async move {
+        handle_ws_stream(socket, state.sessions.clone(), id, session).await;
+    })
+}
+
+/// Bridges one WS media session: drains framed messages to the socket and
+/// parses inbound JSON input into the session.
+async fn handle_ws_stream(
+    mut socket: axum::extract::ws::WebSocket,
+    sessions: Arc<lumen_webrtc::SessionManager>,
+    id: lumen_webrtc::SessionId,
+    session: Arc<lumen_webrtc::WsSession>,
+) {
+    tracing::info!(%id, "WS media stream connected");
+
+    // Deliver anything the drive task already queued for this session before
+    // the media socket opened (replayed cursor/clipboard, early encoder
+    // frames). Without this, those messages sit unread until some later push
+    // wakes wait_for_work(). drain_frames() takes everything atomically; if a
+    // send fails below we break — peer removal already happened at claim time.
+    {
+        let frames = session.drain_frames();
+        for frame in frames {
+            let msg = match frame {
+                OutMessage::Media(b) => axum::extract::ws::Message::Binary(b),
+                OutMessage::Control(b) => match std::str::from_utf8(&b) {
+                    Ok(s) => Message::Text(s.into()),
+                    Err(e) => {
+                        tracing::warn!(%id, "Non-UTF8 control message dropped: {e}");
+                        continue;
+                    }
+                },
+            };
+            if socket.send(msg).await.is_err() {
+                tracing::info!(%id, "WS media stream send failed during initial replay; closing");
+                sessions.remove_session(&id).await;
+                return;
+            }
+        }
+    }
+
+    loop {
+        tokio::select! {
+            // Outbound: drain queued frames and send them. Media travels as
+            // binary; control JSON as text so the client can route it through
+            // the same path as data-channel messages.
+            _ = session.wait_for_work(), if true => {
+                let frames = session.drain_frames();
+                for frame in frames {
+                    let msg = match frame {
+                        OutMessage::Media(b) => axum::extract::ws::Message::Binary(b),
+                        OutMessage::Control(b) => {
+                            match std::str::from_utf8(&b) {
+                                Ok(s) => Message::Text(s.into()),
+                                // Control JSON is always UTF-8; a violation
+                                // here means a producer bug — drop, don't crash.
+                                Err(e) => {
+                                    tracing::warn!(%id, "Non-UTF8 control message dropped: {e}");
+                                    continue;
+                                }
+                            }
+                        }
+                    };
+                    if socket.send(msg).await.is_err() {
+                        tracing::info!(%id, "WS media stream send failed; closing");
+                        break;
+                    }
+                }
+            }
+
+            // Inbound: JSON control messages and input events from the browser.
+            msg = socket.recv() => {
+                match msg {
+                    Some(Ok(axum::extract::ws::Message::Text(t))) => {
+                        // Control messages (keyframe_request) are intercepted
+                        // here; everything else is treated as an InputEvent.
+                        // Parse as JSON first so formatting variation doesn't
+                        // matter; unparseable text falls through to the input
+                        // parser, which reports its own error.
+                        let mut handled = false;
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
+                            if v.get("type").and_then(serde_json::Value::as_str)
+                                == Some("keyframe_request")
+                            {
+                                session.request_keyframe();
+                                handled = true;
+                            }
+                        }
+                        if !handled {
+                            // Awaited so the parse + pressed-key bookkeeping
+                            // completes before the next recv; parsing is cheap
+                            // and this keeps ordering deterministic.
+                            session.push_input_json(&t).await;
+                        }
+                    }
+                    Some(Ok(axum::extract::ws::Message::Binary(_))) => {
+                        // Client should never send binary; ignore.
+                    }
+                    Some(Ok(axum::extract::ws::Message::Close(_))) | None => break,
+                    Some(Err(e)) => {
+                        tracing::debug!(%id, "WS stream recv error: {e}");
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    tracing::info!(%id, "WS media stream closed");
+    // The drive task owns input_tx and observes session removal on its next
+    // iteration; it performs key-release synthesis via take_pressed_keys.
+    // Here we only drop the session so peer_count falls immediately.
+    sessions.remove_session(&id).await;
 }
 
 /// Accepts a browser performance sample (a `getStats()` snapshot serialized
@@ -250,6 +510,12 @@ async fn handle_socket(mut socket: WebSocket, state: SignalingState) {
 
                 match client_msg {
                     ClientMessage::Offer { sdp } => {
+                        // In WebSocket-only mode WebRTC is disabled entirely;
+                        // any offer is rejected rather than negotiated.
+                        if state.ws_default {
+                            send_error(&mut socket, "WebRTC is disabled on this server (--ws-default)").await;
+                            continue;
+                        }
                         if state.desktop_viewer.is_some() && session_id.is_some() {
                             send_error(&mut socket, "Reconnect before starting another desktop session").await;
                             continue;
@@ -281,8 +547,10 @@ async fn handle_socket(mut socket: WebSocket, state: SignalingState) {
                         }
                     }
                     ClientMessage::Candidate { candidate, .. } => {
+                        // ICE candidates only exist for WebRTC sessions; a WS
+                        // session never receives them (ignored gracefully).
                         if let Some(ref id) = session_id {
-                            if let Some(session) = state.sessions.get_session(id).await {
+                            if let Some(session) = state.sessions.get_webrtc_session(id).await {
                                 let mut s = session.lock().await;
                                 if let Err(e) = s.add_remote_candidate(&candidate) {
                                     tracing::debug!("Candidate error: {e:#}");
@@ -298,7 +566,14 @@ async fn handle_socket(mut socket: WebSocket, state: SignalingState) {
                         }
                     }
                     msg @ (ClientMessage::GetSpaces | ClientMessage::SelectSpace { .. }) => {
-                        let (Some(spaces), Some(_)) = (&state.spaces, &session_id) else { continue; };
+                        // Gate on "a session exists" rather than
+                        // `session_id.is_some()`: a WS fallback session is not
+                        // tracked in `session_id` (it has no SDP answer), so a
+                        // desktop-viewer user who fell back to WebSocket would
+                        // otherwise get no reply at all — silently dead
+                        // workspace switching.
+                        let has_session = state.sessions.has_session().await;
+                        let (Some(spaces), true) = (&state.spaces, has_session) else { continue; };
                         let select = match msg {
                             ClientMessage::SelectSpace { id } => Some(id),
                             _ => None,
@@ -357,6 +632,55 @@ async fn handle_socket(mut socket: WebSocket, state: SignalingState) {
                             }
                         }
                     }
+                    ClientMessage::WsTransport { replace } => {
+                        // Desktop viewer mode allows exactly one session.
+                        if state.desktop_viewer.is_some() && session_id.is_some() && !replace {
+                            send_error(&mut socket, "Reconnect before starting another desktop session").await;
+                            continue;
+                        }
+                        // When replacing (ICE failed → fallback), tear down the
+                        // old WebRTC session so its drive task exits and the
+                        // peer count drops before the new one registers.
+                        if replace {
+                            if let Some(ref old_id) = session_id {
+                                tracing::info!(%old_id, "Replacing WebRTC session with WebSocket fallback");
+                                state.sessions.remove_session(old_id).await;
+                                session_id = None;
+                            }
+                        } else if session_id.is_some() {
+                            send_error(&mut socket, "Session already active; close it before switching transports").await;
+                            continue;
+                        }
+                        let (id, _session) = state.sessions.create_ws_session().await;
+                        tracing::info!(%id, "WebSocket fallback session created");
+                        // Drive task forwards input and replays cursor/clipboard
+                        // exactly like the WebRTC path. For WS sessions it waits
+                        // on the session's notify (woken by pushes) with a 5 ms
+                        // ceiling instead of str0m's pacer deadline.
+                        spawn_drive_task(
+                            state.sessions.clone(),
+                            id.clone(),
+                            state.input_tx.clone(),
+                            state.keyframe_flag.clone(),
+                            state.last_cursor_json.clone(),
+                            state.last_clipboard_json.clone(),
+                        );
+                        // Mint the single-use media-socket token. The session is
+                        // registered as *pending* (no peer count) until this token
+                        // is presented; a client that never connects is reaped by
+                        // the expiry task below.
+                        let token = state.stream_tokens.issue(id.clone()).await;
+                        let resp = ServerMessage::WsTransportReady {
+                            stream_url: format!("/ws/stream/{id}?token={token}", id = id.0, token = token),
+                            session_id: id.0,
+                        };
+                        match serde_json::to_string(&resp) {
+                            Ok(json) => {
+                                let _ = socket.send(Message::Text(json.into())).await;
+                            }
+                            Err(e) => tracing::error!(%e, "Failed to serialize ws_transport_ready"),
+                        }
+                    }
                 }
             }
 
@@ -392,7 +716,8 @@ async fn handle_socket(mut socket: WebSocket, state: SignalingState) {
     tracing::info!("Signaling connection closed");
     // Remove the session immediately so peer_count drops to zero without waiting
     // for ICE to time out (~20-30s). The drive task will exit on its next iteration
-    // when get_session returns None.
+    // when get_session returns None. WS media sessions are removed by their own
+    // stream task when the media socket closes, not here.
     if let Some(ref id) = session_id {
         state.sessions.remove_session(id).await;
     }
@@ -407,13 +732,22 @@ fn spawn_drive_task(
     last_clipboard_json: Arc<tokio::sync::Mutex<Option<Vec<u8>>>>,
 ) {
     tokio::spawn(async move {
+        let handle = match sessions.get_session(&id).await {
+            Some(h) => h,
+            None => return,
+        };
         // Grab the video notifier once — push_video() fires it every time a new
         // frame is written to str0m, waking this task immediately instead of
         // waiting for the pacer-timeout sleep.  This prevents the fan-out task
         // from piling up multiple frames in str0m before we flush them.
-        let video_notify = match sessions.get_session(&id).await {
-            Some(s) => s.lock().await.video_notify(),
-            None => return,
+        //
+        // WS sessions have no str0m pacer; they are woken by their own session
+        // notify (see the select! below) instead of this notifier.
+        // `Some` exactly for WebRTC sessions; the sleep branch below asserts
+        // this invariant rather than unwrapping (library crates ban unwrap).
+        let video_notify = match &handle {
+            SessionHandle::WebRtc(s) => Some(s.lock().await.video_notify()),
+            SessionHandle::WsPending(_) | SessionHandle::Ws(_) => None,
         };
 
         let mut cursor_sent = false;
@@ -423,22 +757,37 @@ fn spawn_drive_task(
                 Some(s) => s,
                 None => break,
             };
-            let (state, input_events, kf_requested, dc_open, next_wakeup) = {
-                let mut s = session.lock().await;
-                let (drive_state, next_wakeup) = match s.drive().await {
-                    Ok(r) => r,
-                    Err(e) => {
-                        tracing::debug!("Session drive error: {e:#}");
-                        break;
+            let (state, input_events, kf_requested, ready, wakeup) = {
+                match &session {
+                    lumen_webrtc::SessionHandle::WebRtc(s) => {
+                        let mut s = s.lock().await;
+                        let (drive_state, next_wakeup) = match s.drive().await {
+                            Ok(r) => r,
+                            Err(e) => {
+                                tracing::debug!("Session drive error: {e:#}");
+                                break;
+                            }
+                        };
+                        let events = s.drain_input_events();
+                        let kf = s.keyframe_requested;
+                        if kf {
+                            s.keyframe_requested = false;
+                        }
+                        let ready = s.is_dc_open();
+                        (drive_state, events, kf, ready, Some(next_wakeup))
                     }
-                };
-                let events = s.drain_input_events();
-                let kf = s.keyframe_requested;
-                if kf {
-                    s.keyframe_requested = false;
+                    SessionHandle::WsPending(s) | SessionHandle::Ws(s) => {
+                        // WS input arrives on the media socket and is parsed by
+                        // the stream task into the session's input queue. The
+                        // session notify fires on every push (media, control,
+                        // input, keyframe request), so this loop wakes exactly
+                        // when there is work; the sleep below only covers the
+                        // no-work case as a safety net.
+                        let events = s.drain_input_events().await;
+                        let kf = s.take_keyframe_request();
+                        (lumen_webrtc::SessionState::Active, events, kf, true, None)
+                    }
                 }
-                let dc_open = s.is_dc_open();
-                (drive_state, events, kf, dc_open, next_wakeup)
             };
 
             // Forward input events to compositor (best-effort, don't block).
@@ -451,23 +800,22 @@ fn spawn_drive_task(
                 keyframe_flag.store(true, Ordering::Relaxed);
             }
 
-            // Replay last cursor and clipboard state once when the data channel first opens.
-            if dc_open && !cursor_sent {
+            // Replay last cursor and clipboard state once when the session is
+            // ready to receive control messages.
+            if ready && !cursor_sent {
                 cursor_sent = true;
                 keyframe_flag.store(true, Ordering::Relaxed);
                 if let Some(cursor_json) = last_cursor_json.lock().await.clone() {
-                    if let Some(session) = sessions.get_session(&id).await {
-                        session.lock().await.push_dc_message(cursor_json);
-                    }
+                    session.push_control_message(cursor_json).await;
+                    session.wake().await;
                 }
             }
 
-            if dc_open && !clipboard_sent {
+            if ready && !clipboard_sent {
                 clipboard_sent = true;
                 if let Some(clipboard_json) = last_clipboard_json.lock().await.clone() {
-                    if let Some(session) = sessions.get_session(&id).await {
-                        session.lock().await.push_dc_message(clipboard_json);
-                    }
+                    session.push_control_message(clipboard_json).await;
+                    session.wake().await;
                 }
             }
 
@@ -480,18 +828,47 @@ fn spawn_drive_task(
             // new data is queued — whichever comes first.  The notify path means
             // we flush the pacer immediately on every new frame instead of waiting
             // for the timeout, which eliminates the burst that confuses Firefox.
-            let sleep_dur = next_wakeup
-                .saturating_duration_since(Instant::now())
-                .min(std::time::Duration::from_millis(5));
-            tokio::select! {
-                _ = tokio::time::sleep(sleep_dur) => {}
-                _ = video_notify.notified() => {}
+            //
+            // WS sessions skip the str0m deadline entirely: the session's own
+            // notify fires on every push (input, control, keyframe request), so
+            // we wake immediately when work exists and only fall back to a slow
+            // tick when idle. No fps-coupled schedule — input latency is what
+            // matters here, not frame cadence.
+            match wakeup {
+                Some(next_wakeup) => {
+                    let sleep_dur = next_wakeup
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(5));
+                    // Wake source is guaranteed present whenever a pacer deadline
+                    // exists (only WebRTC sessions produce one); if the invariant
+                    // ever breaks, fall back to the timer alone rather than panic.
+                    match video_notify.as_ref() {
+                        Some(n) => tokio::select! {
+                            _ = tokio::time::sleep(sleep_dur) => {}
+                            _ = n.notified() => {}
+                        },
+                        None => tokio::time::sleep(sleep_dur).await,
+                    }
+                }
+                None => {
+                    // Wake exactly when the session has work: its notify fires on
+                    // every push (input, control, keyframe request). The sleep is
+                    // only a safety net against a missed wake.
+                    let notify = match &session {
+                        SessionHandle::WsPending(s) | SessionHandle::Ws(s) => s.notify_handle(),
+                        _ => unreachable!("wakeup is None only for WS sessions"),
+                    };
+                    tokio::select! {
+                        _ = notify.notified() => {}
+                        _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                    }
+                }
             }
         }
         // Release any keys the peer was holding when it disconnected, so they
         // don't stay stuck at the compositor level after an abrupt disconnect.
         if let Some(session) = sessions.get_session(&id).await {
-            for ev in session.lock().await.take_pressed_keys() {
+            for ev in session.take_pressed_keys().await {
                 let _ = input_tx.try_send(ev);
             }
         }
@@ -778,6 +1155,64 @@ mod tests {
     }
 
     #[test]
+    fn ws_transport_message_roundtrips() {
+        // Client → server: bare request and replace flag both parse.
+        let bare: ClientMessage = serde_json::from_str(r#"{"type":"ws_transport"}"#).unwrap();
+        assert!(matches!(
+            bare,
+            ClientMessage::WsTransport { replace: false }
+        ));
+        let replacing: ClientMessage =
+            serde_json::from_str(r#"{"type":"ws_transport","replace":true}"#).unwrap();
+        assert!(matches!(
+            replacing,
+            ClientMessage::WsTransport { replace: true }
+        ));
+
+        // Server → client response shape.
+        let msg = ServerMessage::WsTransportReady {
+            session_id: "abc".into(),
+            stream_url: "/ws/stream/abc".into(),
+        };
+        let json = serde_json::to_string(&msg).unwrap();
+        assert!(json.contains(r#""type":"ws_transport_ready""#));
+        assert!(json.contains("/ws/stream/abc"));
+    }
+
+    /// `keyframe_request` is not a signaling message; it travels on the media
+    /// socket (intercepted by `handle_ws_stream`) or as an encoder-side PLI.
+    #[test]
+    fn keyframe_request_is_not_a_signaling_message() {
+        assert!(serde_json::from_str::<ClientMessage>(r#"{"type":"keyframe_request"}"#).is_err());
+    }
+
+    /// The media socket intercepts `keyframe_request` control messages before
+    /// they reach the InputEvent parser. This mirrors that logic so a format
+    /// change (whitespace, key order) can't silently break interception.
+    #[test]
+    fn media_socket_intercepts_keyframe_request() {
+        let is_control = |t: &str| -> bool {
+            serde_json::from_str::<serde_json::Value>(t)
+                .ok()
+                .and_then(|v| {
+                    v.get("type")
+                        .and_then(serde_json::Value::as_str)
+                        .map(String::from)
+                })
+                .as_deref()
+                == Some("keyframe_request")
+        };
+        assert!(is_control(r#"{"type":"keyframe_request"}"#));
+        // Whitespace and extra fields must not defeat interception.
+        assert!(is_control(r#"{ "type" : "keyframe_request" , "x" : 1 }"#));
+        // Input events must NOT be intercepted.
+        assert!(!is_control(
+            r#"{"type":"keyboard_key","scancode":30,"state":1}"#
+        ));
+        assert!(!is_control("not json"));
+    }
+
+    #[test]
     fn server_message_settings_applied_serializes() {
         let msg = ServerMessage::SettingsApplied {
             codec: "h264".into(),
@@ -797,7 +1232,7 @@ mod tests {
 
 /// Build a minimal [`SignalingState`] for handler tests.
 #[cfg(test)]
-fn test_signaling_state() -> SignalingState {
+pub(crate) fn test_signaling_state() -> SignalingState {
     let (input_tx, _input_rx) = mpsc::channel(8);
     let (resize_tx, _resize_rx) = mpsc::channel(8);
     let (_cap_tx, cap_rx) =
@@ -806,6 +1241,7 @@ fn test_signaling_state() -> SignalingState {
     let (fps_tx_inner, _fps_rx) = tokio::sync::watch::channel(30.0);
     SignalingState {
         sessions: lumen_webrtc::SessionManager::new(lumen_webrtc::SessionConfig::default()),
+        stream_tokens: crate::signaling::StreamTokens::new(),
         input_tx,
         keyframe_flag: Arc::new(AtomicBool::new(false)),
         last_cursor_json: Arc::new(tokio::sync::Mutex::new(None)),
@@ -817,6 +1253,7 @@ fn test_signaling_state() -> SignalingState {
             credential: None,
         }],
         ice_relay_only: false,
+        ws_default: false,
         desktop_viewer: None,
         spaces: None,
         https: false,
@@ -855,6 +1292,36 @@ mod handler_tests {
     }
 
     #[tokio::test]
+    async fn config_handler_ws_default_advertises_websocket_only() {
+        let mut state = test_signaling_state();
+        state.ws_default = true;
+        let resp = config_handler(axum::extract::State(state)).await;
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_response().into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["transports"], serde_json::json!(["websocket"]));
+    }
+
+    #[tokio::test]
+    async fn config_handler_default_advertises_both_transports() {
+        let state = test_signaling_state();
+        let resp = config_handler(axum::extract::State(state)).await;
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_response().into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            body["transports"],
+            serde_json::json!(["webrtc", "websocket"])
+        );
+    }
+
+    #[tokio::test]
     async fn manifest_handler_injects_hostname() {
         let state = test_signaling_state();
         let resp = manifest_handler(axum::extract::State(state)).await;
@@ -863,5 +1330,78 @@ mod handler_tests {
                 .unwrap();
         assert_eq!(body["name"], "testhost - Lumen");
         assert_eq!(body["short_name"], "testhost");
+    }
+
+    // ── Stream-token auth lifecycle ────────────────────────────────────────
+    //
+    // The media WebSocket cannot carry an Authorization header (browsers do not
+    // allow custom headers on WS handshakes), so `/ws/stream/{id}` is gated by
+    // a single-use `?token=*** issued over the authenticated signaling socket.
+    // These tests pin the token contract independent of axum plumbing.
+
+    #[tokio::test]
+    async fn issued_token_consumes_once_and_matches_session() {
+        let tokens = StreamTokens::new();
+        let id = SessionId::new();
+
+        let token = tokens.issue(id.clone()).await;
+        assert!(!token.is_empty());
+
+        // First presentation succeeds and returns the bound session.
+        assert_eq!(tokens.consume(&token).await, Some(id.clone()));
+        // Replay is rejected: the token was consumed.
+        assert_eq!(tokens.consume(&token).await, None);
+        // Unknown tokens are rejected.
+        assert_eq!(tokens.consume("nope").await, None);
+    }
+
+    #[tokio::test]
+    async fn tokens_are_unique_per_session() {
+        let tokens = StreamTokens::new();
+        let a = SessionId::new();
+        let b = SessionId::new();
+        let ta = tokens.issue(a.clone()).await;
+        let tb = tokens.issue(b.clone()).await;
+        assert_ne!(ta, tb);
+        // Each token resolves to its own session, not the other's.
+        assert_eq!(tokens.consume(&ta).await, Some(a));
+        assert_eq!(tokens.consume(&tb).await, Some(b));
+    }
+
+    #[tokio::test]
+    async fn expired_tokens_are_rejected() {
+        let tokens = StreamTokens::new();
+        // Insert a token whose expiry is already in the past; the sweep inside
+        // consume() must drop it and refuse authentication.
+        let stale_id = SessionId::new();
+        {
+            let mut map = tokens.tokens.lock().await;
+            map.insert(
+                "stale".to_string(),
+                (stale_id.clone(), Instant::now() - Duration::from_secs(1)),
+            );
+        }
+        assert_eq!(tokens.consume("stale").await, None);
+
+        // A live token survives the sweep and authenticates normally.
+        let id = SessionId::new();
+        let token = tokens.issue(id.clone()).await;
+        assert_eq!(tokens.consume(&token).await, Some(id));
+    }
+
+    /// The `ws_transport_ready` message must carry the token in `stream_url`
+    /// so the client can open the media socket without any extra round trip.
+    #[test]
+    fn ws_transport_ready_embeds_token_in_stream_url() {
+        let msg = ServerMessage::WsTransportReady {
+            session_id: "abc".into(),
+            stream_url: "/ws/stream/abc?token=***".into(),
+        };
+        let json = serde_json::to_value(&msg).unwrap();
+        assert_eq!(json["stream_url"], "/ws/stream/abc?token=***");
+        assert!(json["stream_url"]
+            .as_str()
+            .unwrap()
+            .starts_with("/ws/stream/"));
     }
 }

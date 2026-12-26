@@ -31,6 +31,10 @@
       <button id="btn-fullscreen" disabled title="Enter fullscreen mode. In Chromium, system keys like Escape and Super are captured for the compositor.">⛶ Fullscreen</button>
     </div>
     <div id="status">Idle</div>
+    <div id="transport-row" class="tray-row" hidden>
+      <span class="tray-label">Transport<i class="help-icon" title="The media transport currently in use. WebRTC is the default; WebSocket is a fallback used when ICE fails.">ⓘ</i></span>
+      <span id="transport-value" class="transport-badge">—</span>
+    </div>
     <section id="spaces-picker" aria-labelledby="spaces-heading" hidden>
       <h2 id="spaces-heading" class="tray-label">Spaces</h2>
       <div id="spaces-list"></div>
@@ -63,7 +67,7 @@
       </div>
     </div>
     <div id="stream-settings-section">
-      <div class="tray-label">Stream<i class="help-icon" title="Configure the video codec and frame rate. Changes apply on the next connection. Codec and FPS controls are disabled while connected.">ⓘ</i></div>
+      <div class="tray-label">Stream<i class="help-icon" title="Configure the video codec and frame rate. Changes apply immediately when connected; otherwise they take effect on the next connection.">ⓘ</i></div>
       <div class="tray-row">
         <span class="tray-label">Codec</span>
         <select id="stream-codec-select">
@@ -149,6 +153,8 @@
       macModeToggle:  document.getElementById('mac-mode-toggle'),
       btnFullscreen:  document.getElementById('btn-fullscreen'),
       statusEl:       document.getElementById('status'),
+      transportRow:   document.getElementById('transport-row'),
+      transportValue: document.getElementById('transport-value'),
       fullscreenHint: document.getElementById('fullscreen-hint'),
       clipboardInput: document.getElementById('clipboard-input'),
       splash:         document.getElementById('splash'),

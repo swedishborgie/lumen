@@ -71,6 +71,21 @@ export class ResizeManager {
     this.#observer.observe(this.#videoEl);
   }
 
+  /**
+   * Retarget the ResizeObserver at a different element after the <video> was
+   * replaced in the DOM (e.g. by the WS-fallback canvas). Without this, auto
+   * resize stops firing once the observed element is detached.
+   *
+   * @param {HTMLElement} newEl  Replacement media element (canvas or video).
+   */
+  retargetMediaElement(newEl) {
+    if (!this.#observer || this.#videoEl === newEl) return;
+    this.#observer.unobserve(this.#videoEl);
+    this.#observer.observe(newEl);
+    this.#videoEl = newEl;
+    this.sendCurrentSize();
+  }
+
   /** Stop observing. */
   unbind() {
     clearTimeout(this.#debounceTimer);

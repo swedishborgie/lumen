@@ -1,0 +1,42 @@
+# Codecov configuration.
+#
+# The `codecov/patch` and `codecov/project` status checks on pull requests are
+# computed by Codecov from this file (plus dashboard settings); the CI workflow
+# only uploads coverage reports (flags: `js`, `e2e`).
+#
+# Policy:
+#   * patch  — strict. New/changed lines must be well covered; this is the gate
+#              that actually reflects the quality of a change.
+#   * project — informational. Total-project coverage drifts with every feature
+#              (new untested-ish code lowers the average) and fails PRs whose
+#              new code is fully covered. Kept visible for trends, never blocks.
+
+coverage:
+  precision: 2
+  round: down
+  range: "50...100"
+
+  status:
+    project:
+      default:
+        # Report the delta but do not fail the check.
+        informational: true
+    patch:
+      default:
+        # Only flag a PR if its *new* code is poorly covered.
+        target: 50%
+        threshold: 5%
+
+comment:
+  layout: "diff, flags, files"
+  require_base: false
+
+github_checks:
+  annotations: false
+
+ignore:
+  - "crates/lumen-e2e/**"
+  - "crates/lumen-e2e-fixture/**"
+  - "tests/**"
+  - "scripts/**"
+  - "web/sw.js"

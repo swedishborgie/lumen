@@ -13,6 +13,7 @@ import { GamepadController } from './ui/gamepad.mjs';
 import { GamepadMapper }     from './ui/gamepad-mapper.mjs';
 import { ResizeManager }     from './ui/resize.mjs';
 import { TouchHandler }      from './ui/touch.mjs';
+import { updateTransportIndicator } from './ui/transport-indicator.mjs';
 import { FloatingKeyboard }  from './ui/keyboard-button.mjs';
 import { PerformanceMonitor } from './lumen-perf.mjs';
 import { ProfileLogger, profileRequested } from './lumen-profile.mjs';
@@ -44,6 +45,7 @@ export class LumenUI {
   #audioUnlocked       = false;
   #clipboardDebounceTimer = null;
   #connectedGamepads   = new Map(); // gamepad index → { name, mapping }
+  #wsCanvas            = null;     // fallback-transport canvas (null when WebRTC)
 
   // Auto-reconnect state.
   #intentionalDisconnect = false; // true when the user clicked Disconnect
@@ -144,6 +146,7 @@ export class LumenUI {
     this.#resize.bind();
 
     this.#bindClientEvents();
+    this.#bindTransportIndicator();
     this.#bindControlEvents();
     this.#bindFullscreenEvents();
     this.#bindClipboardPanel();
@@ -156,6 +159,27 @@ export class LumenUI {
   }
 
   // ── client event bindings ────────────────────────────────────────────────────
+
+  /**
+   * Read-only transport indicator in the tray. Shows which media transport is
+   * active (WebRTC or the WebSocket fallback); there is no way to change it
+   * from the UI — the client decides after ICE failure.
+   */
+  #bindTransportIndicator() {
+    const row = this.#els.transportRow;
+    if (!row) return;
+    const badge = this.#els.transportValue;
+
+    const update = (transport) => updateTransportIndicator(row, badge, transport);
+
+    this.#client.addEventListener('transportchange', (e) => update(e.detail));
+    // Sync on state changes too: covers reconnects and the initial page load
+    // (the client starts idle with no transport).
+    this.#client.addEventListener('statechange', () => {
+      update(this.#client.usingWsTransport ? 'websocket' : this.#client.state === 'connected' ? 'webrtc' : 'none');
+    });
+    update('none');
+  }
 
   #bindSplashEvents() {
     const { video, splash } = this.#els;
@@ -190,6 +214,11 @@ export class LumenUI {
       if (state === 'connected') {
         this.#cancelReconnect();
         this.#reconnectAttempt = 0;
+        // WS fallback renders to a canvas, not the <video> element: attach
+        // the frame renderer when that transport is active.
+        if (this.#client.usingWsTransport) {
+          this.#attachWsRenderer(video);
+        }
         video.focus();
         if (this.#els.perfToggle?.checked) {
           this.#perf.start();
@@ -209,6 +238,7 @@ export class LumenUI {
         this.#connectedGamepads.clear();
         this.#updateGamepadList();
         this.#audioUnlocked  = false;
+        this.#detachWsRenderer(video);
         video.srcObject      = null;
         video.muted          = true;
         // Clear the canvas cursor and reset state.
@@ -249,6 +279,92 @@ export class LumenUI {
       else if (msg.type === 'haptic') this.#gamepad.handleHaptic(msg);
       else console.warn('[lumen] dcmessage unknown type:', msg.type);
     });
+  }
+
+  /**
+   * Wire a canvas-based frame renderer over the <video> element when the
+   * WebSocket fallback transport is active. The canvas is swapped into the
+   * video's DOM position so CSS/layout keep working unchanged.
+   *
+   * Rendering strategy: draw decoded VideoFrames with `ctx.drawImage(frame)`
+   * (VideoFrame is a CanvasImageSource in all WebCodecs browsers). This
+   * avoids depending on the experimental VideoFrameRenderer global.
+   *
+   * @param {HTMLVideoElement} video
+   */
+  #attachWsRenderer(video) {
+    if (this.#wsCanvas) return;
+    const canvas = document.createElement('canvas');
+    canvas.id = 'video-canvas';
+    // The <video> is styled via the tag selector in style.css, so copy its
+    // class/style attributes and give the canvas an explicit equivalent rule
+    // (see #ensureWsCanvasCss) — otherwise it renders unscaled at intrinsic
+    // resolution with no contain letterboxing.
+    for (const attr of ['class', 'style']) {
+      if (video.hasAttribute(attr)) canvas.setAttribute(attr, video.getAttribute(attr));
+    }
+    this.#ensureWsCanvasCss();
+    video.replaceWith(canvas);
+    this.#wsCanvas = canvas;
+    // Keyboard listeners live directly on the media element and coordinate
+    // math reads its rect/intrinsic size; retarget every consumer at the
+    // canvas so input, cursor scaling, and resize observation keep working.
+    this.#input.retargetMediaElement(canvas);
+    this.#cursor.retargetMediaElement(canvas);
+    this.#resize.retargetMediaElement(canvas);
+    if (this.#touch) this.#touch.retargetMediaElement(canvas);
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      console.warn('[lumen] could not get 2d context for WS fallback canvas');
+      return;
+    }
+    this.#client.setVideoRenderer({
+      render: (frame) => {
+        // Resize the canvas to match the first frame (and any resolution
+        // change afterwards); drawImage handles scaling.
+        if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+          canvas.width = frame.displayWidth;
+          canvas.height = frame.displayHeight;
+        }
+        ctx.drawImage(frame, 0, 0);
+      },
+    });
+  }
+
+  /** Remove the WS fallback canvas and restore the <video> element. */
+  #detachWsRenderer(video) {
+    if (!this.#wsCanvas) return;
+    this.#client.setVideoRenderer(null);
+    this.#wsCanvas.replaceWith(video);
+    this.#wsCanvas = null;
+    // Point every consumer back at the restored <video> element.
+    this.#input.retargetMediaElement(video);
+    this.#cursor.retargetMediaElement(video);
+    this.#resize.retargetMediaElement(video);
+    if (this.#touch) this.#touch.retargetMediaElement(video);
+  }
+
+  /**
+   * Inject the stylesheet rule for #video-canvas once. The <video> element is
+   * styled via a tag selector, so a canvas swapped into its place would be
+   * unstyled (intrinsic-size pixels, no object-fit:contain letterboxing,
+   * wrong cursor). Mirrors the video rule exactly.
+   */
+  #ensureWsCanvasCss() {
+    if (document.getElementById('lumen-ws-canvas-css')) return;
+    const style = document.createElement('style');
+    style.id = 'lumen-ws-canvas-css';
+    style.textContent =
+      '#video-canvas {\n'
+      + '  width: 100%; height: 100%;\n'
+      + '  display: block;\n'
+      + '  object-fit: contain;\n'
+      + '  background: #000;\n'
+      + '  cursor: none;\n'
+      + '  outline: none;\n'
+      + '}\n';
+    document.head.appendChild(style);
   }
 
   // ── control button bindings ──────────────────────────────────────────────────
@@ -368,8 +484,18 @@ export class LumenUI {
     });
   }
 
+  /**
+   * The media element that should own pointer lock and fullscreen focus.
+   * Under the WS fallback the <video> is swapped for a canvas (see
+   * #attachWsRenderer); requesting pointer lock on the detached video would
+   * silently fail, so retarget at the live element.
+   */
+  #mediaElement() {
+    return this.#wsCanvas ?? this.#els.video;
+  }
+
   async #enterFullscreen() {
-    const container = this.#els.video.closest('#video-container') ?? this.#els.video;
+    const container = this.#els.videoContainer ?? this.#mediaElement();
     try {
       await container.requestFullscreen({ navigationUI: 'hide' });
     } catch (err) {
@@ -378,14 +504,15 @@ export class LumenUI {
   }
 
   async #handleFullscreenChange() {
-    const { video, btnFullscreen, fullscreenHint } = this.#els;
+    const { btnFullscreen, fullscreenHint } = this.#els;
+    const media = this.#mediaElement();
     if (document.fullscreenElement) {
       // Entered fullscreen — request pointer lock then keyboard lock.
       try {
-        await video.requestPointerLock({ unadjustedMovement: true });
+        await media.requestPointerLock({ unadjustedMovement: true });
       } catch {
         // unadjustedMovement not supported in all browsers; fall back.
-        video.requestPointerLock();
+        media.requestPointerLock();
       }
       // Keyboard Lock: capture OS-level keys (Chromium only, no-op elsewhere).
       await navigator.keyboard?.lock(LumenUI.#LOCKABLE_KEYS).catch(() => {});
@@ -397,17 +524,18 @@ export class LumenUI {
       btnFullscreen.textContent = '⛶ Fullscreen';
       fullscreenHint.classList.remove('visible');
       this.#input.onPointerLockReleased();
-      video.focus();
+      media.focus();
     }
   }
 
   #handlePointerLockChange() {
-    const { video } = this.#els;
-    if (document.pointerLockElement === video) {
-      this.#input.onPointerLockAcquired(
-        video.videoWidth  || 1920,
-        video.videoHeight || 1080,
-      );
+    const media = this.#mediaElement();
+    if (document.pointerLockElement === media) {
+      // The canvas has no intrinsic video size until the first frame decodes;
+      // fall back to the compositor default, matching the old <video> behavior.
+      const vw = media.videoWidth  ?? media.width;
+      const vh = media.videoHeight ?? media.height;
+      this.#input.onPointerLockAcquired(vw || 1920, vh || 1080);
     } else {
       this.#input.onPointerLockReleased();
     }
@@ -783,7 +911,6 @@ export class LumenUI {
     const codecSelect   = document.getElementById('stream-codec-select');
     const fpsSelect     = document.getElementById('stream-fps-select');
     const fpsCustom     = document.getElementById('stream-fps-custom');
-    const section       = document.getElementById('stream-settings-section');
     if (!codecSelect || !fpsSelect) return;
 
     // Restore saved preferences.
@@ -828,20 +955,18 @@ export class LumenUI {
     // Also try immediately in case this is a re-bind after a page navigation.
     applyCapabilities();
 
-    // Disable controls while connected.
-    const updateDisabled = () => {
-      const isConnected = this.#client.state === 'connected';
-      codecSelect.disabled = isConnected;
-      fpsSelect.disabled   = isConnected;
-      fpsCustom.disabled   = isConnected;
-      if (section) section.classList.toggle('settings-disabled', isConnected);
+    // Settings stay editable while connected: a change is persisted and sent
+    // to the server immediately, which reinitializes the encoder (and, under
+    // the WS fallback, reconfigures the client decoder on `settings_applied`).
+    const sendIfConnected = () => {
+      if (this.#client.state !== 'connected') return;
+      this.#client.sendRequestSettings({ codec: codecSelect.value });
     };
-    this.#client.addEventListener('statechange', updateDisabled);
-    updateDisabled();
 
     // Persist codec selection.
     codecSelect.addEventListener('change', () => {
       localStorage.setItem('lumen.codec', codecSelect.value);
+      sendIfConnected();
     });
 
     // FPS select: show/hide custom input.
@@ -850,6 +975,9 @@ export class LumenUI {
       fpsCustom.style.display = isCustom ? '' : 'none';
       if (!isCustom) {
         localStorage.setItem('lumen.fps', fpsSelect.value);
+        if (this.#client.state === 'connected') {
+          this.#client.sendRequestSettings({ fps: parseFloat(fpsSelect.value) });
+        }
       }
     });
 
@@ -857,6 +985,9 @@ export class LumenUI {
       const v = parseFloat(fpsCustom.value);
       if (v >= 1 && v <= 240) {
         localStorage.setItem('lumen.fps', String(v));
+        if (this.#client.state === 'connected') {
+          this.#client.sendRequestSettings({ fps: v });
+        }
       }
     });
   }

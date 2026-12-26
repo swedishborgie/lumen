@@ -316,7 +316,7 @@ async fn main() -> Result<()> {
         follow_capture_size: mirror,
     });
     tasks::spawn_capabilities_updater(codec_rx, fps_rx, capabilities_tx);
-    tasks::spawn_video_fanout(&encoded_tx, session_manager.clone());
+    tasks::spawn_video_fanout(&encoded_tx, session_manager.clone(), keyframe_flag.clone());
     let system_metrics_rx = tasks::spawn_system_monitor();
 
     // ── Web server ────────────────────────────────────────────────────────────
@@ -337,6 +337,7 @@ async fn main() -> Result<()> {
         api_token: args.auth_api_token,
         ice_servers: turn_setup.ice_servers,
         ice_relay_only: args.ssh,
+        ws_default: args.ws_default,
         desktop_access,
         spaces: desktop.spaces,
         hostname: args.hostname,

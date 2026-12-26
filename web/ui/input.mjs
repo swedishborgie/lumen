@@ -97,6 +97,31 @@ export class InputHandler {
     this.#handlers = { video, target, onKeyDown, onKeyUp, onMove, onDown, onUp, onMenu, onAuxDown, onAuxUp, onAuxClick, onWheel, onBlur, onVisChange };
   }
 
+  /**
+   * Retarget keyboard/pointer listeners at a different element after the
+   * <video> has been replaced in the DOM (e.g. the WS-fallback canvas).
+   *
+   * Keyboard events are bound directly on the media element, so once it is
+   * detached from the document no further keys arrive; the coordinate math
+   * also reads the element's bounding rect and intrinsic size, which a
+   * detached element no longer has. Rebinds listeners onto `newEl` and
+   * updates the stored reference so every consumer (cursor, touch) sees the
+   * live element.
+   *
+   * No-op when not bound or when `newEl` is already the target.
+   *
+   * @param {HTMLElement} newEl  Replacement media element (canvas or video).
+   */
+  retargetMediaElement(newEl) {
+    if (!this.#handlers.video || this.#videoEl === newEl) return;
+    const old = this.#videoEl;
+    old.removeEventListener('keydown', this.#handlers.onKeyDown);
+    old.removeEventListener('keyup',   this.#handlers.onKeyUp);
+    newEl.addEventListener('keydown', this.#handlers.onKeyDown);
+    newEl.addEventListener('keyup',   this.#handlers.onKeyUp);
+    this.#videoEl = newEl;
+  }
+
   /** Detach all input event listeners. */
   unbind() {
     const { video, target, onKeyDown, onKeyUp, onMove, onDown, onUp, onMenu, onAuxDown, onAuxUp, onAuxClick, onWheel, onBlur, onVisChange } = this.#handlers;

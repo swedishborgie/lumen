@@ -26,5 +26,10 @@ thiserror   = { workspace = true }
 anyhow      = { workspace = true }
 uuid        = { version = "1", features = ["v4"] }
 
+[features]
+# Exposes test-only helpers (e.g. direct queue staging) to downstream crates'
+# integration tests. Never enable in production builds.
+testing = []
+
 [lints]
 workspace = true

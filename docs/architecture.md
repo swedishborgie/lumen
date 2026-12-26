@@ -27,19 +27,27 @@ A browser connects to Lumen using two distinct connections:
 
 The embedded TURN server acts as a relay so the stream works across NAT without any external infrastructure.
 
+If ICE cannot establish a UDP path — locked-down networks, Kubernetes ingress,
+load balancers that only forward TCP — Lumen falls back to a **WebSocket media
+transport**: the same H.264/Opus stream and input events carried over a single
+TCP connection on port 8080. Servers configured with `--ws-default` skip
+WebRTC entirely and use this transport from the start (the default in the
+container images).
+
 ```mermaid
 graph LR
     Browser["🌐 Browser"]
 
     subgraph lumen["Lumen Server"]
         Web["lumen-web\nHTTP · WebSocket"]
-        WebRTC["lumen-webrtc\nWebRTC Sessions"]
+        WebRTC["lumen-webrtc\nWebRTC / WS Sessions"]
         TURN["lumen-turn\nTURN Relay"]
     end
 
     Browser -- "① HTTP\nServes the UI" --> Web
     Browser -- "② WebSocket\nSDP + ICE signaling" --> Web
     Browser -- "③ SRTP/UDP\nH.264 video + Opus audio" --> WebRTC
+    Browser -. "③' WebSocket (fallback)\nframed media + input" .-> Web
     Browser -. "④ UDP (if NAT)\nRelayed media" .-> TURN
     WebRTC -. "Relay" .-> TURN
 ```
@@ -91,11 +99,14 @@ flowchart TD
     E --> F{Can they reach\neach other directly?}
     F -- Yes --> G[Direct UDP connection\nDTLS handshake → SRTP set up]
     F -- No --> H[Traffic relayed through\nembedded TURN server]
-    G --> I([H.264 video + Opus audio\nflow to browser over SRTP/UDP])
-    H --> I
+    H --> J{ICE still failing?}
+    J -- No --> I([H.264 video + Opus audio\nflow to browser over SRTP/UDP])
+    J -- Yes --> K[WebSocket fallback:\n/ws/stream media socket on 8080]
+    K --> I
+    G --> I
 ```
 
-Once the SRTP connection is established, the WebSocket is no longer in the media path — all video, audio, and input flow directly over UDP.
+Once the SRTP connection is established, the signaling WebSocket is no longer in the media path — all video, audio, and input flow directly over UDP. If ICE ultimately fails, the browser instead negotiates a WebSocket fallback session (`/ws/stream/{id}`) and everything — media and input — travels over that single TCP connection.
 
 ---
 

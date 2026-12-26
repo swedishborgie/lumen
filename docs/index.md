@@ -35,6 +35,8 @@ Lumen streams your desktop over **WebRTC** — the same technology that powers r
 
 When hardware acceleration is available, frames travel from the GPU directly to the network without ever touching system RAM. On machines without a compatible GPU, software encoding kicks in automatically.
 
+If WebRTC can't connect — locked-down networks, or infrastructure that only forwards TCP like Kubernetes ingress and load balancers — Lumen automatically falls back to a **WebSocket transport** carrying the same stream over a single TCP connection. Servers can be configured to use WebSocket from the start (`--ws-default`), which is the default in the container images.
+
 ---
 
 ## Secure by Default

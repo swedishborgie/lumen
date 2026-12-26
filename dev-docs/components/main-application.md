@@ -103,7 +103,7 @@ flowchart LR
     CF["Cursor Fan-Out\n(async task)"]
     ClF["Clipboard Fan-Out\n(async task)"]
     WS["Web Server\n(Axum / async)"]
-    WebRTC["WebRtcSession\n(per peer)"]
+    Session["SessionHandle\n(WebRTC or WS, per peer)"]
 
     Comp -->|"broadcast CapturedFrame"| Enc
     Comp -->|"broadcast CursorEvent"| CF
@@ -113,13 +113,13 @@ flowchart LR
     IF -->|"calloop channel InputEvent"| Comp
     RC -->|"calloop channel Resize"| Comp
     RC -->|"signal"| Enc
-    VF -->|"push_video"| WebRTC
-    AF -->|"push_audio"| WebRTC
-    CF -->|"push_dc_message"| WebRTC
-    ClF -->|"push_dc_message"| WebRTC
+    VF -->|"push_video"| Session
+    AF -->|"push_audio"| Session
+    CF -->|"broadcast_control_message"| Session
+    ClF -->|"broadcast_control_message"| Session
     WS -->|"mpsc InputEvent"| IF
     WS -->|"mpsc (u32,u32)"| RC
-    WebRTC -->|"drain_input_events"| IF
+    Session -->|"drain_input_events"| IF
 ```
 
 ## Task Descriptions
@@ -170,7 +170,7 @@ Receives resize requests `(width, height)` from the web server. Sends the resize
 tokio::spawn(async { video_fan_out_loop(...) })
 ```
 
-Receives `EncodedFrame`s from the encoder broadcast channel. On each frame, locks the session list from `SessionManager::all_sessions()` and calls `session.push_video(frame)` for every active peer.
+Receives `EncodedFrame`s from the encoder broadcast channel. On each frame, locks the session list from `SessionManager::all_sessions()` and calls `session.push_video(frame)` for every active peer. Sessions are `SessionHandle`s — WebRTC or WebSocket fallback — so this task is transport-agnostic; a `false` return (WS backpressure drop) sets the shared keyframe flag.
 
 ### Audio Fan-Out Task
 
@@ -178,7 +178,7 @@ Receives `EncodedFrame`s from the encoder broadcast channel. On each frame, lock
 tokio::spawn(async { audio_fan_out_loop(...) })
 ```
 
-Receives `OpusPacket`s from the audio capture mpsc channel. Distributes to all active WebRTC sessions via `session.push_audio(packet)`.
+Receives `OpusPacket`s from the audio capture mpsc channel. Distributes to all active sessions (WebRTC or WebSocket) via `session.push_audio(packet)`.
 
 ### Cursor Fan-Out Task
 
@@ -186,7 +186,7 @@ Receives `OpusPacket`s from the audio capture mpsc channel. Distributes to all a
 tokio::spawn(async { cursor_fan_out_loop(...) })
 ```
 
-Receives `CursorEvent`s from the compositor broadcast channel. Serializes each event to JSON. Updates `last_cursor_json` (shared state for new-connection replay). Broadcasts the JSON to all sessions via `SessionManager::broadcast_dc_message()`.
+Receives `CursorEvent`s from the compositor broadcast channel. Serializes each event to JSON. Updates `last_cursor_json` (shared state for new-connection replay). Broadcasts the JSON to all sessions via `SessionManager::broadcast_control_message()` (WebRTC data channel or WS text frames, depending on transport).
 
 ### Clipboard Fan-Out Task
 
@@ -208,13 +208,18 @@ The Axum server runs on the Tokio main task. It serves static files and handles 
 
 The following traces a single rendered frame all the way to the browser and a click event back:
 
+The walkthrough below shows the WebRTC path; with a WebSocket fallback session
+the fan-out is identical (`push_video`/`drain_input_events` on `SessionHandle`),
+only the wire differs — framed binary messages instead of SRTP/RTP, and text
+frames instead of data-channel JSON.
+
 ```mermaid
 sequenceDiagram
     participant App as Application (window)
     participant C as Compositor
     participant E as Encoder
     participant VF as Video Fan-Out
-    participant W as WebRtcSession
+    participant W as SessionHandle
     participant B as Browser
 
     App->>C: Wayland surface commit

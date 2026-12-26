@@ -6,23 +6,27 @@
  */
 
 /**
- * Compute the display geometry for a video element.
+ * Compute the display geometry for a media element (video or canvas).
  *
  * Returns everything needed for coordinate mapping: scale factors, virtual
  * dimensions, draw dimensions, letterbox/pillarbox offsets, and the bounding
- * rect.
+ * rect. Content size resolution order:
+ *   1. `el.videoWidth`/`el.videoHeight` — the <video> path;
+ *   2. `el.width`/`el.height` attributes — the WS-fallback canvas, whose
+ *      intrinsic buffer size is set to the frame's display size;
+ *   3. 1920×1080 fallback.
  *
- * @param {HTMLVideoElement} videoEl
+ * @param {HTMLVideoElement|HTMLCanvasElement} el
  * @returns {{ scaleX: number, scaleY: number,
  *             vw: number, vh: number,
  *             drawW: number, drawH: number,
  *             offX: number, offY: number,
  *             rect: DOMRect }}
  */
-export function getDisplayScale(videoEl) {
-  const rect      = videoEl.getBoundingClientRect();
-  const vw        = videoEl.videoWidth  || 1920;
-  const vh        = videoEl.videoHeight || 1080;
+export function getDisplayScale(el) {
+  const rect      = el.getBoundingClientRect();
+  const vw        = el.videoWidth  || el.width  || 1920;
+  const vh        = el.videoHeight || el.height || 1080;
   const elAspect  = rect.width / rect.height;
   const vidAspect = vw / vh;
   let drawW = rect.width, drawH = rect.height;

@@ -126,7 +126,8 @@ export function installRecordingContext(win) {
     const methods = [
       'scale', 'clearRect', 'drawImage', 'save', 'restore', 'translate',
       'beginPath', 'closePath', 'moveTo', 'lineTo', 'stroke', 'fill',
-      'fillRect', 'setTransform', 'rotate',
+      'fillRect', 'setTransform', 'rotate', 'fillText', 'strokeText',
+      'measureText', 'arc', 'rect', 'clip',
     ];
     for (const name of methods) {
       ctx[name] = (...args) => { state.calls.push({ method: name, args }); };

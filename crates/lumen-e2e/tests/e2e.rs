@@ -293,6 +293,126 @@ async fn e2e_signaling_validation() {
     );
 }
 
+/// WebSocket fallback transport: request a WS stream session over the
+/// signaling socket, open the binary media endpoint, and verify that framed
+/// video (and optionally audio) messages arrive with the expected wire format.
+///
+/// This exercises the `ws_transport` negotiation and `/ws/stream/{id}` bridge
+/// added for the WebSocket fallback transport — the same code path the browser
+/// client takes when ICE/TURN negotiation fails.
+#[tokio::test]
+#[ignore = "requires a running lumen container"]
+async fn e2e_ws_fallback_media_stream() {
+    let url = signal_url();
+    assert!(
+        wait_for_server(&url, Duration::from_secs(30)).await,
+        "lumen server not reachable at {url}"
+    );
+
+    let mut ws = connect_signaling_ws(&url)
+        .await
+        .unwrap_or_else(|e| panic!("failed to connect signaling WS: {e}"));
+
+    // Request a WebSocket fallback session.
+    let reply = send_and_recv_reply(
+        &mut ws,
+        serde_json::json!({ "type": "ws_transport" }),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("ws_transport should get a reply");
+    assert_eq!(
+        reply["type"].as_str(),
+        Some("ws_transport_ready"),
+        "expected ws_transport_ready, got {reply}"
+    );
+    let session_id = reply["session_id"].as_str().unwrap_or("");
+    let stream_url = reply["stream_url"].as_str().unwrap_or("");
+    assert!(!session_id.is_empty(), "expected a session id");
+    assert!(
+        stream_url.starts_with("/ws/stream/"),
+        "unexpected stream_url: {stream_url}"
+    );
+    // The URL must carry the single-use auth token; browsers cannot attach
+    // headers to a WS handshake, so the query parameter is the credential.
+    assert!(
+        stream_url.contains("?token="),
+        "stream_url missing auth token: {stream_url}"
+    );
+
+    // Auth check: connecting WITHOUT the token must be rejected (401) rather
+    // than serving media to an unauthenticated peer.
+    let base = url.trim_end_matches("/ws/signal");
+    let bare_path = stream_url.split('?').next().unwrap_or(stream_url);
+    let unauth_url = format!("{base}{bare_path}");
+    let unauth = tokio_tungstenite::connect_async(&unauth_url).await;
+    assert!(
+        unauth.is_err(),
+        "media WS connected without a token — auth is not enforced"
+    );
+
+    // Open the binary media socket (with token) and collect framed messages.
+    let media_url = format!("{base}{stream_url}");
+    let (mut media_ws, _) = tokio_tungstenite::connect_async(&media_url)
+        .await
+        .unwrap_or_else(|e| panic!("failed to connect media WS at {media_url}: {e}"));
+
+    use futures_util::StreamExt;
+    let mut video_key = 0u64;
+    let mut video_delta = 0u64;
+    let mut audio = 0u64;
+    let mut malformed = 0u64;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+
+    while tokio::time::Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(remaining, media_ws.next()).await {
+            Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(data)))) => {
+                if data.len() < 5 {
+                    malformed += 1;
+                    continue;
+                }
+                match data[0] {
+                    1 => video_key += 1,
+                    2 => video_delta += 1,
+                    3 => audio += 1,
+                    other => {
+                        malformed += 1;
+                        let _ = other;
+                    }
+                }
+                // pts_ms is big-endian u32 at bytes 1..5. The server's pts is
+                // uptime-based and wraps at ~49.7 days, so any u32 is valid;
+                // just verify the field parses without panicking.
+                if video_key + video_delta + audio <= 3 {
+                    let _pts = u32::from_be_bytes([data[1], data[2], data[3], data[4]]);
+                }
+            }
+            Ok(Some(Ok(_))) => continue, // ignore pings/text on media socket
+            Ok(Some(Err(e))) => panic!("media WS error: {e}"),
+            Ok(None) => panic!("media WS closed unexpectedly"),
+            Err(_) => break, // timeout: stop collecting
+        }
+        if video_key > 0 && video_delta > 0 {
+            break;
+        }
+    }
+
+    assert!(
+        video_key > 0,
+        "no video keyframes received over WS fallback"
+    );
+    assert!(video_delta > 0, "no video deltas received over WS fallback");
+    assert_eq!(malformed, 0, "{malformed} malformed frames");
+
+    println!(
+        "OK: ws fallback session={session_id} key={video_key} delta={video_delta} audio={audio}"
+    );
+
+    // Clean up: closing the media socket removes the session server-side.
+    drop(media_ws);
+}
+
 #[tokio::test]
 #[ignore = "requires a running lumen container"]
 async fn e2e_connect_and_receive_media() {

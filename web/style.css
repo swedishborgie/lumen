@@ -248,6 +248,17 @@ button { padding: 10px; border: none; border-radius: 4px; background: #444; colo
 button:hover { background: #555; }
 button:disabled { opacity: 0.4; cursor: default; }
 #status { font-size: 13px; color: #aaa; text-align: center; }
+/* Transport indicator (read-only): shown while a session is active. */
+#transport-row { margin-top: 6px; }
+.transport-badge {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #2a2a30;
+  color: #9ad; /* WebRTC: cool blue */
+  user-select: none;
+}
+.transport-badge.ws { color: #da9; background: #302a26; } /* WebSocket fallback: warm amber */
 #fullscreen-hint {
   position: fixed;
   top: 0;

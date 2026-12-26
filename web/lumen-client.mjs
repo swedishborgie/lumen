@@ -89,6 +89,7 @@ export const KEY_MAP = {
 };
 
 import { logger } from './lumen-debug.mjs';
+import { WsMediaTransport, webcodecsConfig, FRAME_VIDEO_KEY, FRAME_AUDIO_OPUS } from './ws-media-transport.mjs';
 const log = logger.forSubsystem('client');
 
 // Indexed by e.button: 0=left, 1=middle, 2=right, 3=back, 4=forward
@@ -188,11 +189,23 @@ export class LumenClient extends EventTarget {
   #onmetrics   = null;  // callback(metricsPayload) invoked when server pushes metrics
   #capabilities = null; // capabilities from /api/config
   #spacesEnabled = false;
+  // WebSocket fallback transport (active only when ICE failed).
+  #wsTransport = null;
+  /** Timestamp (ms) of the last throttled keyframe request on the WS socket. */
+  #wsLastKeyframeRequestMs = 0;
+  #videoDecoder = null;
+  #audioCtx = null;
+  #useWsTransport = false;
 
   get stream()        { return this.#stream; }
   get state()         { return this.#state; }
   get sessionId()     { return this.#sessionId; }
   get dcReadyState()  { return this.#dc?.readyState ?? 'null'; }
+  /** True when the WebSocket fallback transport is active. */
+  get usingWsTransport() { return this.#useWsTransport; }
+  /** True when the WS-fallback AudioContext exists and is currently running
+   *  (i.e. audio output actually plays). False while suspended or absent. */
+  get wsAudioRunning() { return this.#audioCtx?.state === 'running'; }
   /** @returns {{ codecs: string[], currentCodec: string, fps: number }|null} */
   get capabilities()  { return this.#capabilities; }
   get spacesEnabled() { return this.#spacesEnabled; }
@@ -237,11 +250,14 @@ export class LumenClient extends EventTarget {
     // when the embedded TURN server is enabled).
     this.#setStatus('Fetching ICE configuration\u2026');
     let rtcConfig;
+    // Raw /api/config payload; needed after the try block (e.g. transports).
+    let serverConfig = null;
     log.debug('ice-config', 'Fetching ICE server config from /api/config');
     try {
       const response = await fetch('/api/config');
       if (!response.ok) throw new Error(`ICE configuration request failed (${response.status})`);
       const cfg = await response.json();
+      serverConfig = cfg;
       rtcConfig = peerConnectionConfig(cfg);
       this.#spacesEnabled = cfg.spaces === true;
       log.info('ice-config', `Using ${rtcConfig.iceServers.length} ICE server(s), policy ${rtcConfig.iceTransportPolicy}`);
@@ -257,6 +273,20 @@ export class LumenClient extends EventTarget {
       log.error('ice-config', 'Could not load ICE configuration:', e);
       this.disconnect();
       this.#setStatus(`Connection failed: ${e.message}`);
+      return;
+    }
+
+    // Install the signaling message handler for BOTH transport paths. It must
+    // be wired before either branch diverges: the ws-only path returns early
+    // (below) and would otherwise never receive settings_applied / error /
+    // metrics / spaces messages.
+    this.#ws.onmessage = (evt) => this.#handleSignalMessage(evt);
+
+    // WebSocket-only server (--ws-default): skip RTCPeerConnection entirely
+    // and go straight to the fallback transport.
+    if (Array.isArray(serverConfig?.transports) && !serverConfig.transports.includes('webrtc')) {
+      log.info('ice-config', 'Server advertises websocket-only transports; skipping WebRTC');
+      await this.#startWsFallback();
       return;
     }
 
@@ -309,13 +339,20 @@ export class LumenClient extends EventTarget {
       if (s === 'connecting') {
         this.#setStatus('Establishing ICE connection\u2026');
       } else if (s === 'failed') {
-        this.#setStatus('Connection failed');
+        // ICE failed: try the WebSocket fallback before giving up.
+        log.info('transport', 'ICE failed — selecting WebSocket fallback transport');
+        this.#setStatus('ICE failed \u2014 trying WebSocket fallback\u2026');
+        this.#startWsFallback().catch((e) => {
+          log.error('ws-fallback', 'Fallback failed:', e);
+          this.disconnect();
+        });
+        return;
       } else if (s === 'disconnected') {
         this.#setStatus('Connection interrupted\u2026');
       }
       // 'connected' → data channel open sets 'Connected'
       // 'closed'    → disconnect() sets 'Idle'
-      if (['failed', 'closed', 'disconnected'].includes(s)) {
+      if (['failed', 'closed', 'disconnected'].includes(s) && !this.#useWsTransport) {
         this.disconnect();
       }
     };
@@ -349,6 +386,7 @@ export class LumenClient extends EventTarget {
     log.debug('data-channel', "Creating data channel 'input'");
     this.#dc = this.#pc.createDataChannel('input');
     this.#dc.onopen  = () => {
+      log.info('transport', 'WebRTC connected — data channel open, using WebRTC transport');
       log.info('data-channel', 'Data channel opened — connection established');
       this.#setState('connected');
       this.#setStatus('Connected');
@@ -390,46 +428,72 @@ export class LumenClient extends EventTarget {
       this.#ws.send(JSON.stringify(payload));
     }
 
-    this.#ws.onmessage = async (evt) => {
-      const msg = JSON.parse(evt.data);
-      if (msg.type === 'answer') {
-        log.info('answer', `Answer received (session_id: ${msg.session_id})`);
-        this.#sessionId = msg.session_id;
-        log.debug('answer', 'Setting remote description');
-        await this.#pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
-        log.verbose('answer', 'Remote SDP:\n' + msg.sdp);
-        this.#setStatus('Waiting for media…');
-      } else if (msg.type === 'candidate') {
-        log.debug('ice', 'Received ICE candidate from server');
-        log.verbose('ice', 'Server candidate:', msg.candidate);
-        await this.#pc.addIceCandidate({ candidate: msg.candidate });
-        log.debug('ice', 'Remote ICE candidate added');
-      } else if (msg.type === 'error') {
-        log.error('websocket', `Server error: ${msg.message}`);
-        this.#setStatus(`Server error: ${msg.message}`);
-      } else if (msg.type === 'metrics') {
-        this.#onmetrics?.(msg);
-      } else if (msg.type === 'spaces' || msg.type === 'spaces_error') {
-        this.dispatchEvent(new CustomEvent('spaceschange', { detail: msg }));
-      } else if (msg.type === 'settings_applied') {
-        log.info('settings', `Settings applied: codec=${msg.codec} fps=${msg.fps}`);
-        if (this.#capabilities) {
-          this.#capabilities.currentCodec = msg.codec;
-          this.#capabilities.fps = msg.fps;
-        }
-        this.dispatchEvent(new CustomEvent('settingsapplied', { detail: { codec: msg.codec, fps: msg.fps } }));
-      }
-    };
-
     this.#setStatus('Waiting for server answer\u2026');
     log.info('offer', 'Sending SDP offer via WebSocket');
     this.#ws.send(JSON.stringify({ type: 'offer', sdp: offer.sdp }));
+  }
+
+  /**
+   * Handle one signaling-socket message. Installed for both the WebRTC and the
+   * ws-only paths (see connect()); `answer`/`candidate` are WebRTC-only and are
+   * ignored when no peer connection exists.
+   * @param {MessageEvent} evt
+   */
+  async #handleSignalMessage(evt) {
+    const msg = JSON.parse(evt.data);
+    if (msg.type === 'answer') {
+      log.info('answer', `Answer received (session_id: ${msg.session_id})`);
+      this.#sessionId = msg.session_id;
+      log.debug('answer', 'Setting remote description');
+      await this.#pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+      log.verbose('answer', 'Remote SDP:\n' + msg.sdp);
+      this.#setStatus('Waiting for media\u2026');
+    } else if (msg.type === 'candidate') {
+      log.debug('ice', 'Received ICE candidate from server');
+      log.verbose('ice', 'Server candidate:', msg.candidate);
+      await this.#pc.addIceCandidate({ candidate: msg.candidate });
+      log.debug('ice', 'Remote ICE candidate added');
+    } else if (msg.type === 'error') {
+      log.error('websocket', `Server error: ${msg.message}`);
+      this.#setStatus(`Server error: ${msg.message}`);
+    } else if (msg.type === 'metrics') {
+      this.#onmetrics?.(msg);
+    } else if (msg.type === 'spaces' || msg.type === 'spaces_error') {
+      this.dispatchEvent(new CustomEvent('spaceschange', { detail: msg }));
+    } else if (msg.type === 'settings_applied') {
+      log.info('settings', `Settings applied: codec=${msg.codec} fps=${msg.fps}`);
+      const previousCodec = this.#capabilities?.currentCodec;
+      if (this.#capabilities) {
+        this.#capabilities.currentCodec = msg.codec;
+        this.#capabilities.fps = msg.fps;
+      }
+      // A codec change under the WS fallback means the stream now carries a
+      // different encoder output: reconfigure the WebCodecs decoder and ask
+      // for a fresh keyframe so it can resync.
+      if (this.#useWsTransport && msg.codec && msg.codec !== previousCodec) {
+        this.#reconfigureWsDecoder(msg.codec);
+      }
+      this.dispatchEvent(new CustomEvent('settingsapplied', { detail: { codec: msg.codec, fps: msg.fps } }));
+    }
   }
 
   disconnect() {
     if (this.#state === 'idle') return;
     this.#dc?.close();  this.#dc = null;
     this.#pc?.close();  this.#pc = null;
+    this.#wsTransport?.close(); this.#wsTransport = null;
+    this.#videoDecoder?.close(); this.#videoDecoder = null;
+    this.#audioDecoder?.close(); this.#audioDecoder = null;
+    this.#audioUnlockCleanup?.();
+    this.#audioNode?.disconnect(); this.#audioNode = null;
+    this.#audioCtx?.close().catch(() => {}); this.#audioCtx = null;
+    const wasWs = this.#useWsTransport;
+    this.#useWsTransport = false;
+    if (wasWs) {
+      this.dispatchEvent(new CustomEvent('transportchange', { detail: 'none' }));
+    }
+    this.#wsKeyframeSeen = false;
+    this.#wsLastKeyframeRequestMs = 0;
     this.#ws?.close();  this.#ws = null;
     this.#stream  = null;
     this.#sessionId = null;
@@ -440,10 +504,15 @@ export class LumenClient extends EventTarget {
   }
 
   /**
-   * Send a raw input event object to the compositor via the data channel.
-   * Silently drops the event if the channel is not open.
+   * Send a raw input event object to the compositor via the data channel,
+   * or the WebSocket media socket when the fallback transport is active.
+   * Silently drops the event if neither channel is open.
    */
   sendInput(obj) {
+    if (this.#useWsTransport) {
+      this.#wsTransport?.send(obj);
+      return;
+    }
     if (this.#dc?.readyState === 'open') {
       this.#dc.send(JSON.stringify(obj));
     }
@@ -451,12 +520,388 @@ export class LumenClient extends EventTarget {
 
   /**
    * Set the compositor clipboard to the given text.
-   * Silently drops the request if the data channel is not open.
+   * Silently drops the request if no channel is open.
    * @param {string} text
    */
   sendClipboardWrite(text) {
+    const payload = { type: 'clipboard_write', text };
+    if (this.#useWsTransport) {
+      this.#wsTransport?.send(payload);
+      return;
+    }
     if (this.#dc?.readyState === 'open') {
-      this.#dc.send(JSON.stringify({ type: 'clipboard_write', text }));
+      this.#dc.send(JSON.stringify(payload));
+    }
+  }
+
+  // ── WebSocket fallback transport ───────────────────────────────────────
+
+  /**
+   * Switch to the WebSocket media transport after ICE failure.
+   *
+   * Asks the server for a stream session over the existing signaling socket,
+   * then opens the returned binary WebSocket and starts decoding. The WebRTC
+   * peer connection is torn down (replace: true) so only one transport runs.
+   */
+  async #startWsFallback() {
+    // Guard against re-entry: onconnectionstatechange can fire more than once
+    // (e.g. failed → closed during teardown), and the server rejects a second
+    // ws_transport while one is already active.
+    if (this.#wsFallbackStarting || this.#useWsTransport) return;
+    this.#wsFallbackStarting = true;
+    try {
+      await this.#startWsFallbackInner();
+    } finally {
+      this.#wsFallbackStarting = false;
+    }
+  }
+
+  #wsFallbackStarting = false;
+
+  async #startWsFallbackInner() {
+    if (!this.#ws || this.#ws.readyState !== WebSocket.OPEN) {
+      throw new Error('signaling socket not open');
+    }
+    if (typeof VideoDecoder === 'undefined') {
+      throw new Error('WebCodecs VideoDecoder unavailable in this browser');
+    }
+
+    // Ask the server to replace the failed WebRTC session with a WS one.
+    const ready = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('ws_transport_ready timeout')), 5000);
+      const onMsg = (evt) => {
+        let msg;
+        try { msg = JSON.parse(evt.data); } catch { return; }
+        if (msg.type === 'ws_transport_ready') {
+          clearTimeout(timer);
+          this.#ws.removeEventListener('message', onMsg);
+          resolve(msg);
+        } else if (msg.type === 'error') {
+          clearTimeout(timer);
+          this.#ws.removeEventListener('message', onMsg);
+          reject(new Error(msg.message));
+        }
+      };
+      this.#ws.addEventListener('message', onMsg);
+      this.#ws.send(JSON.stringify({ type: 'ws_transport', replace: true }));
+    });
+
+    log.info('ws-fallback', `Stream session ${ready.session_id}; opening ${ready.stream_url}`);
+    this.#sessionId = ready.session_id;
+    this.#useWsTransport = true;
+    // Notify listeners (the tray indicator) that the active transport changed.
+    this.dispatchEvent(new CustomEvent('transportchange', { detail: 'websocket' }));
+
+    // Tear down the failed peer connection; keep the signaling socket.
+    this.#pc?.close(); this.#pc = null;
+    this.#dc = null;
+
+    const transport = new WsMediaTransport();
+    transport.addEventListener('frame', (e) => this.#handleWsFrame(e.detail));
+    // Control-plane messages (cursor, clipboard) arrive as text frames on the
+    // media socket; route them through the same event the data channel uses so
+    // the UI needs no fallback-specific handling.
+    transport.addEventListener('control', (e) => {
+      this.dispatchEvent(new CustomEvent('dcmessage', { detail: e.detail }));
+    });
+    transport.addEventListener('closed', () => {
+      log.warn('ws-fallback', 'Media stream closed');
+      this.disconnect();
+    });
+    await transport.connect(ready.stream_url);
+    this.#wsTransport = transport;
+
+    // Configure the video decoder for the server's current codec.
+    const codec = this.#capabilities?.currentCodec ?? 'h264';
+    const cfg = webcodecsConfig(codec);
+    if (!cfg) {
+      // Server is streaming a codec this client cannot decode (e.g. VP9).
+      log.error('ws-fallback', `Unsupported codec for WS fallback: ${codec}`);
+      transport.close();
+      this.#wsTransport = null;
+      this.disconnect();
+      return;
+    }
+    this.#videoDecoder = new VideoDecoder({
+      output: (frame) => this.#renderWsVideoFrame(frame),
+      error: (e) => {
+        log.error('ws-fallback', 'Video decoder error:', e);
+        // Ask for a keyframe; the decoder may resync from it.
+        this.#wsTransport?.send({ type: 'keyframe_request' });
+      },
+    });
+    this.#videoDecoder.configure({
+      codec: cfg.codec,
+      optimizeForLatency: true,
+    });
+
+    this.#audioCtx = new (window.AudioContext ?? window.webkitAudioContext)();
+    this.#setupWsAudioDecoder();
+    // Browsers create AudioContexts suspended until a user gesture. On the
+    // ICE-failure path there may be no activation left, so retry resume() on
+    // every later pointerdown/keydown (capture phase, before the app's own
+    // handlers). The first successful resume flips #audioUnlocked in the UI.
+    this.#installAudioUnlockListener();
+    this.#setState('connected');
+    this.#setStatus('Connected (WebSocket fallback)');
+    // Announce both tracks so the UI unlocks audio like it does for WebRTC.
+    this.dispatchEvent(new CustomEvent('track', { detail: { kind: 'video', id: 'ws-fallback' } }));
+    this.dispatchEvent(new CustomEvent('track', { detail: { kind: 'audio', id: 'ws-fallback-audio' } }));
+    log.info('ws-fallback', 'WebSocket media transport active');
+  }
+
+  /**
+   * Resume the WS-fallback AudioContext on the next user gesture. Installed
+   * once per fallback session; removed after the context is running.
+   */
+  #installAudioUnlockListener() {
+    const ctx = this.#audioCtx;
+    if (!ctx) return;
+    const tryResume = () => {
+      // resume() returns a promise; ignore rejections (e.g. context closed
+      // by a disconnect racing the gesture).
+      ctx.resume().catch(() => {});
+    };
+    if (ctx.state === 'running') { this.#audioUnlockCleanup?.(); return; }
+    const onGesture = () => {
+      tryResume();
+      // resume() is async: the state may still be 'suspended' right after the
+      // call. Check again on the next microtask so a successful resume removes
+      // the listeners without waiting for another gesture.
+      queueMicrotask(() => {
+        if (ctx.state === 'running' || ctx.state === 'closed') this.#audioUnlockCleanup?.();
+      });
+    };
+    // Capture phase: run before the app's own gesture handlers, and keep
+    // firing until the context actually starts (one gesture may not be
+    // enough if the browser rejects the first resume attempt).
+    window.addEventListener('pointerdown', onGesture, true);
+    window.addEventListener('keydown', onGesture, true);
+    this.#audioUnlockCleanup = () => {
+      window.removeEventListener('pointerdown', onGesture, true);
+      window.removeEventListener('keydown', onGesture, true);
+      this.#audioUnlockCleanup = null;
+    };
+  }
+
+  #audioUnlockCleanup = null;
+
+  /**
+   * Handle one decoded media frame from the WS stream.
+   * @param {{ kind: number, ptsMs: number, payload: Uint8Array }} frame
+   */
+  #handleWsFrame(frame) {
+    if (frame.kind === FRAME_AUDIO_OPUS) {
+      this.#playWsAudio(frame.payload, frame.ptsMs);
+      return;
+    }
+    if (!this.#videoDecoder || this.#videoDecoder.state !== 'configured') return;
+    // Ask the server for a keyframe when we see a delta before any keyframe.
+    // Throttled to one request per second: without it every delta frame would
+    // fire a request until the first keyframe lands, spamming the socket.
+    if (frame.kind !== FRAME_VIDEO_KEY && !this.#wsKeyframeSeen) {
+      const now = performance.now();
+      if (now - this.#wsLastKeyframeRequestMs >= 1000) {
+        this.#wsLastKeyframeRequestMs = now;
+        this.#wsTransport?.send({ type: 'keyframe_request' });
+      }
+      return;
+    }
+    if (frame.kind === FRAME_VIDEO_KEY) this.#wsKeyframeSeen = true;
+    this.#videoDecoder.decode(new EncodedVideoChunk({
+      type: frame.kind === FRAME_VIDEO_KEY ? 'key' : 'delta',
+      timestamp: frame.ptsMs * 1000, // µs
+      data: frame.payload,
+    }));
+  }
+
+  #wsKeyframeSeen = false;
+
+  /**
+   * Reconfigure the WS-fallback VideoDecoder after a server-side codec switch
+   * (the UI's codec selector sends `request_settings`; the server replies with
+   * `settings_applied`). The decoder can only carry one codec at a time, so it
+   * is reset and reconfigured for the new stream. Frames from the old codec
+   * that were still in flight are dropped by the WebCodecs spec; the encoder
+   * restarts with a keyframe (forced on reinit), which resyncs the decoder.
+   *
+   * @param {string} codec - Lumen codec name (h264, h265/hevc, av1, vp9).
+   */
+  #reconfigureWsDecoder(codec) {
+    const cfg = webcodecsConfig(codec);
+    if (!cfg) {
+      // The server switched to a codec this client cannot decode (e.g. VP9,
+      // which the raw WS framing does not support). Drop back to idle so the
+      // UI can surface it, rather than leaving a frozen canvas.
+      log.error('ws-fallback', `Codec '${codec}' not decodable over WS fallback; disconnecting`);
+      this.disconnect();
+      return;
+    }
+    const decoder = this.#videoDecoder;
+    if (!decoder) return;
+    try {
+      decoder.configure({ codec: cfg.codec, optimizeForLatency: true });
+      log.info('ws-fallback', `VideoDecoder reconfigured for codec '${codec}'`);
+    } catch (e) {
+      // Reconfiguring the same config object can throw; a fresh instance is
+      // always acceptable.
+      log.warn('ws-fallback', 'In-place decoder reconfigure failed; recreating:', e);
+      try { decoder.close(); } catch { /* already closed */ }
+      this.#videoDecoder = new VideoDecoder({
+        output: (frame) => this.#renderWsVideoFrame(frame),
+        error: (err) => {
+          log.error('ws-fallback', 'Video decoder error:', err);
+          // Ask for a keyframe; the decoder may resync from it.
+          this.#wsTransport?.send({ type: 'keyframe_request' });
+        },
+      });
+      this.#videoDecoder.configure({ codec: cfg.codec, optimizeForLatency: true });
+    }
+    // The new stream starts with a keyframe; wait for it rather than feeding
+    // stale deltas into the fresh decoder.
+    this.#wsKeyframeSeen = false;
+    this.#wsLastKeyframeRequestMs = 0;
+    this.#wsTransport?.send({ type: 'keyframe_request' });
+  }
+
+  /**
+   * Render a decoded VideoFrame through the renderer attached by the UI
+   * (a VideoFrameRenderer over a canvas). Frames are always closed after
+   * rendering to avoid leaking decoder resources.
+   * @param {VideoFrame} frame
+   */
+  #renderWsVideoFrame(frame) {
+    try {
+      this.#videoRenderer?.render(frame);
+    } finally {
+      frame.close();
+    }
+  }
+
+  #videoRenderer = null;
+
+  /**
+   * Attach a renderer (VideoFrameRenderer or compatible `{ render(frame) }`)
+   * for WS-fallback video. Called by the UI once its canvas exists.
+   * @param {{ render: (f: VideoFrame) => void }} renderer
+   */
+  setVideoRenderer(renderer) {
+    this.#videoRenderer = renderer;
+  }
+
+  // ── WS audio: WebCodecs AudioDecoder + AudioWorklet ring buffer ────────
+
+  /**
+   * Set up the Opus audio path: an AudioDecoder feeding decoded PCM into a
+   * ScriptProcessor-driven playback loop. Video-only is an acceptable
+   * degradation if AudioDecoder is unavailable.
+   */
+  #setupWsAudioDecoder() {
+    if (typeof AudioDecoder === 'undefined') {
+      log.warn('ws-fallback', 'AudioDecoder unavailable; WS fallback is video-only');
+      return;
+    }
+    this.#audioDecoder = new AudioDecoder({
+      output: (frame) => this.#enqueuePcm(frame),
+      error: (e) => log.warn('ws-fallback', 'Audio decoder error:', e),
+    });
+    // Opus in WebCodecs: the server sends bare Opus packets; AudioDecoder
+    // accepts them with codec 'opus' and no description.
+    this.#audioDecoder.configure({
+      codec: 'opus',
+      sampleRate: 48000,
+      numberOfChannels: 2,
+    });
+    this.#audioPlaybackStart();
+  }
+
+  #audioDecoder = null;
+  #pcmRing = null;       // Float32Array ring of decoded samples
+  #pcmRingWrite = 0;
+  #pcmRingRead = 0;
+  #audioNode = null;
+
+  /**
+   * Start a ScriptProcessor that drains the PCM ring into speakers.
+   * ScriptProcessor is deprecated but universally supported and fine for a
+   * fallback path; AudioWorklet would need an extra module file.
+   */
+  #audioPlaybackStart() {
+    const ctx = this.#audioCtx;
+    if (!ctx) return;
+    const ringSize = 48000 * 2; // 1s of stereo
+    this.#pcmRing = new Float32Array(ringSize);
+    try {
+      this.#audioNode = ctx.createScriptProcessor(4096, 0, 2);
+      this.#audioNode.onaudioprocess = (e) => {
+        const outL = e.outputBuffer.getChannelData(0);
+        const outR = e.outputBuffer.getChannelData(1);
+        for (let i = 0; i < outL.length; i++) {
+          if (this.#pcmRingRead === this.#pcmRingWrite) {
+            outL[i] = 0; outR[i] = 0; // underrun: silence
+            continue;
+          }
+          outL[i] = this.#pcmRing[this.#pcmRingRead];
+          outR[i] = this.#pcmRing[(this.#pcmRingRead + 1) % this.#pcmRing.length];
+          this.#pcmRingRead = (this.#pcmRingRead + 2) % this.#pcmRing.length;
+        }
+      };
+      this.#audioNode.connect(ctx.destination);
+    } catch (e) {
+      log.warn('ws-fallback', 'Audio playback setup failed:', e);
+    }
+  }
+
+  /**
+   * Queue decoded PCM samples into the ring buffer (interleaved L/R).
+   * @param {AudioData} frame
+   */
+  #enqueuePcm(frame) {
+    if (!this.#pcmRing) { frame.close(); return; }
+    try {
+      const samples = frame.numberOfFrames;
+      const channels = frame.numberOfChannels ?? 2;
+      // One copyTo per channel plane; each returns a Float32Array of
+      // `samples` floats for that plane (f32-planar layout).
+      const planes = [];
+      for (let c = 0; c < channels; c++) {
+        planes.push(frame.copyTo({
+          planeIndex: c,
+          format: 'f32-planar',
+          frameCount: samples,
+        }));
+      }
+      for (let i = 0; i < samples; i++) {
+        for (let c = 0; c < channels; c++) {
+          const next = (this.#pcmRingWrite + 1) % this.#pcmRing.length;
+          if (next === this.#pcmRingRead) break; // ring full: drop remainder
+          this.#pcmRing[this.#pcmRingWrite] = planes[c][i] ?? 0;
+          this.#pcmRingWrite = next;
+        }
+      }
+    } catch (e) {
+      log.debug('ws-fallback', 'PCM enqueue failed:', e);
+    } finally {
+      frame.close();
+    }
+  }
+
+  /**
+   * Feed one Opus packet to the audio decoder (or drop if unavailable).
+   * @param {Uint8Array} data - raw Opus packet bytes
+   * @param {number} ptsMs
+   */
+  #playWsAudio(data, ptsMs) {
+    const dec = this.#audioDecoder;
+    if (!dec || dec.state !== 'configured') return;
+    try {
+      dec.decode(new EncodedAudioChunk({
+        type: 'key', // Opus packets are self-contained for our purposes
+        timestamp: ptsMs * 1000,
+        data,
+      }));
+    } catch (e) {
+      log.debug('ws-fallback', 'Audio decode enqueue failed:', e);
     }
   }
 

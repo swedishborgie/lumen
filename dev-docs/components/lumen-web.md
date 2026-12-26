@@ -64,10 +64,16 @@ pub struct WebServerConfig {
     pub last_clipboard_json: Arc<Mutex<Option<Vec<u8>>>>, // cached clipboard state
     pub resize_tx: mpsc::Sender<(u32, u32)>,             // → resize coordinator task
     pub auth: AuthConfig,
+    pub api_token: Option<String>,                       // preshared bearer token admitted in addition to auth
     pub ice_servers: Vec<IceServerConfig>,               // ICE server list sent to browser via /api/config
-    pub shutdown_signal: Option<tokio::sync::oneshot::Receiver<()>>, // optional graceful-shutdown signal
-    pub tls_cert: Option<PathBuf>,                       // PEM TLS certificate chain; HTTPS when both tls_cert and tls_key are set
-    pub tls_key: Option<PathBuf>,                        // PEM TLS private key; must be provided with tls_cert
+    pub ice_relay_only: bool,                            // restrict browser to TURN relay (SSH forwarding)
+    pub ws_default: bool,                               // WebSocket-only mode (--ws-default): reject SDP offers
+    pub desktop_access: Option<DesktopAccess>,          // trusted-origin + single-viewer enforcement
+    pub spaces: Option<mpsc::Sender<WorkspaceRequest>>, // workspace commands, if the desktop supports them
+    pub hostname: String,                               // shown in browser tab title / PWA name
+    pub shutdown_signal: Option<oneshot::Receiver<()>>, // optional graceful-shutdown signal
+    pub tls_cert: Option<PathBuf>,                      // PEM TLS certificate chain; HTTPS when both tls_cert and tls_key are set
+    pub tls_key: Option<PathBuf>,                       // PEM TLS private key; must be provided with tls_cert
 }
 ```
 
@@ -87,8 +93,9 @@ ICE server descriptor sent to the browser via `/api/config`. STUN entries have o
 
 | Route                | Handler                    | Description                                                     |
 | -------------------- | -------------------------- | --------------------------------------------------------------- |
-| `GET /ws/signal`     | `ws_handler`               | WebSocket upgrade for WebRTC signaling                          |
-| `GET /api/config`    | `config_handler`           | Returns ICE server configuration as JSON for the browser client |
+| `GET /ws/signal`     | `ws_handler`               | WebSocket upgrade for signaling (WebRTC SDP/ICE, or `ws_transport` negotiation) |
+| `GET /ws/stream/{id}` | `ws_stream_handler`       | Binary media socket for a claimed WebSocket fallback session; gated by a single-use `?token=` |
+| `GET /api/config`    | `config_handler`           | Returns ICE server configuration + available transports as JSON for the browser client |
 | `GET /auth/callback` | `oauth2::callback_handler` | OIDC authorization code callback _(OAuth2 mode only)_           |
 | `GET /*`             | Static file server         | Serves embedded browser client assets (HTML/JS/CSS)             |
 
@@ -166,17 +173,32 @@ Sessions are held in an in-memory `HashMap` protected by `RwLock`. They are not 
 ### Client → Server
 
 ```json
-{ "type": "offer",     "sdp": "<SDP string>" }
-{ "type": "candidate", "candidate": "<candidate string>", "sdp_mid": "0", "sdp_m_line_index": 0 }
-{ "type": "resize",    "width": 1920, "height": 1080 }
+{ "type": "offer",        "sdp": "<SDP string>" }
+{ "type": "candidate",    "candidate": "<candidate string>", "sdp_mid": "0", "sdp_m_line_index": 0 }
+{ "type": "resize",       "width": 1920, "height": 1080 }
+{ "type": "ws_transport", "replace": true }
 ```
+
+`ws_transport` asks for a WebSocket fallback session instead of a WebRTC peer
+connection (used when ICE fails, or as the only option on `--ws-default`
+servers). `replace: true` tells the server to tear down the existing WebRTC
+session on this signaling connection first — used when switching transports
+rather than running both.
 
 ### Server → Client
 
 ```json
-{ "type": "answer",  "sdp": "<SDP string>", "session_id": "<uuid>" }
-{ "type": "error",   "message": "<reason>" }
+{ "type": "answer",            "sdp": "<SDP string>", "session_id": "<uuid>" }
+{ "type": "ws_transport_ready", "session_id": "<uuid>", "stream_url": "/ws/stream/<uuid>?token=<***"
+}
+{ "type": "error",             "message": "<reason>" }
 ```
+
+The `stream_url` token is **single-use**: browsers cannot attach auth headers
+to a WebSocket handshake, so the query parameter is the credential. The token
+is consumed when the media socket opens; unclaimed sessions are reaped after
+60 s. On `--ws-default` servers, SDP offers are rejected with an error rather
+than negotiated.
 
 ## Signaling Flow
 
@@ -240,8 +262,9 @@ The browser client lives in `web/` at the repository root.
 | File              | Purpose                                                                                     |
 | ----------------- | ------------------------------------------------------------------------------------------- |
 | `index.html`      | Entry point; video element, Connect/Disconnect buttons, clipboard panel, statistics display |
-| `lumen-client.js` | `LumenClient` — all WebRTC logic                                                            |
-| `lumen-ui.js`     | `LumenUI` — UI controller, wires client events to DOM                                       |
+| `lumen-client.mjs`| `LumenClient` — WebRTC + WebSocket fallback logic (signaling, transport selection)          |
+| `ui/*.mjs`        | Input, cursor, touch, resize, spaces, and transport-indicator modules                        |
+| `lumen-ui.mjs`    | `LumenUI` — UI controller, wires client events to DOM                                       |
 | `style.css`       | Page styling                                                                                |
 
 ### `LumenClient` API
@@ -249,14 +272,16 @@ The browser client lives in `web/` at the repository root.
 ```javascript
 class LumenClient extends EventTarget {
     async connect(signalUrl?)  // Connect to the server (default: ws://<host>/ws/signal)
-    disconnect()               // Close the WebRTC connection
+    disconnect()               // Close the active transport (WebRTC or WebSocket fallback)
 
     get stream()               // MediaStream containing video and audio tracks
     get state()                // 'idle' | 'connecting' | 'connected' | 'disconnected'
+    get usingWsTransport()     // true while the WebSocket fallback carries media/input
 }
-// Events: 'statuschange' { detail: string }
-//         'statechange'  { detail: state }
-//         'track'        { detail: MediaStreamTrack }
+// Events: 'statuschange'      { detail: string }
+//         'statechange'       { detail: state }
+//         'track'             { detail: MediaStreamTrack }
+//         'transportchange'   { detail: 'webrtc' | 'websocket' | 'none' }
 ```
 
 ### Connection Sequence (JavaScript)
@@ -286,6 +311,13 @@ sequenceDiagram
     C->>UI: 'track' event
     UI->>UI: videoElement.srcObject = stream
 ```
+
+When ICE fails (`connectionState → 'failed'`), the client instead sends
+`{"type":"ws_transport","replace":true}` over the same signaling socket and,
+after receiving `ws_transport_ready`, opens `/ws/stream/{id}?token=***`
+for media and input. On `--ws-default` servers the offer is never sent —
+`/api/config` reports `transports: ["websocket"]` and the client skips
+`RTCPeerConnection` entirely.
 
 ### Input Encoding (JavaScript)
 
@@ -326,3 +358,12 @@ A deduplication check in the compositor prevents the clipboard from echoing back
 ## ICE policy
 
 `/api/config` includes `iceTransportPolicy`, either `all` for normal access or `relay` for SSH mode. The browser passes this policy and the supplied ICE servers to `RTCPeerConnection`. An empty server list is honored; failed or invalid configuration stops connection setup instead of falling back to public STUN. TURN credentials remain behind the existing API authentication.
+
+## Transport selection
+
+`/api/config` also returns a `transports` array: `["webrtc", "websocket"]` by
+default, or `["websocket"]` when the server runs with `--ws-default`. The client
+checks this before creating an `RTCPeerConnection`: in websocket-only mode it
+negotiates a WS session immediately. Otherwise it attempts WebRTC and falls back
+to the WebSocket transport if ICE fails — see [lumen-webrtc](./lumen-webrtc.md)
+for the fallback session semantics.

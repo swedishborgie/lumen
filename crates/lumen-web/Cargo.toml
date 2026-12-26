@@ -36,6 +36,12 @@ base64      = { workspace = true }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+# Real WS client for integration-testing the stream bridge (initial replay,
+# framing, session teardown). Mirrors the version lumen-e2e uses.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "stream"] }
+futures-util = "0.3"
+bytes = { workspace = true }
+lumen-webrtc = { path = "../lumen-webrtc", features = ["testing"] }
 
 [lints]
 workspace = true

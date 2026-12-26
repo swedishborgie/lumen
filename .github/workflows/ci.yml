@@ -244,11 +244,15 @@ jobs:
         # client; E2E_FIXTURE_TIMER=1 renders a continuous animation so frame
         # cadence can be measured. --network host mirrors local dev (the test
         # harness connects to 127.0.0.1:8080 and execs into the container).
+        # LUMEN_WS_DEFAULT=false re-enables WebRTC: most e2e tests negotiate an
+        # SDP offer, which ws-default servers reject (the WS fallback path has
+        # its own dedicated test).
         run: |
           docker run -d --name lumen-e2e \
             --network host \
             -e E2E_NO_COMPOSITOR=1 \
             -e E2E_FIXTURE_TIMER=1 \
+            -e LUMEN_WS_DEFAULT=false \
             lumen:e2e --no-launch-filter
           # Wait for the signaling endpoint to accept connections. Probe from
           # the runner host with curl (--network host shares the loopback),

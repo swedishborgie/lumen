@@ -41,6 +41,7 @@ There are countless other solutions to this problem, so why another?
 - **System Audio**: PipeWire capture encoded to Opus.
 - **Interactive Input**: Keyboard, mouse, and clipboard forwarded from the browser back into the Wayland session.
 - **Embedded TURN Server**: Built-in TURN relay so the stream works across NAT without an external relay.
+- **WebSocket Fallback**: If ICE fails, or when configured as WebSocket-only (`--ws-default`), media and input move to a WebSocket transport — works through proxies, load balancers, and Kubernetes ingress where UDP cannot. Default in the container images.
 - **Authentication**: Optional auth modes — HTTP Basic (PAM), bearer token, or OAuth2/OIDC.
 - **TLS**: Native HTTPS/WSS support via PEM certificate and key.
 - **Single Binary**: Built-in web server and signaling — just run `lumen` and open a browser.
@@ -175,6 +176,7 @@ All options can be set via command-line flags or environment variables.
 | `--cuda-device`        | `LUMEN_CUDA_DEVICE`        | `0`                            | CUDA device index for NVENC hardware encoding (nvenc feature only); set to empty string to disable NVENC |
 | `--inner-display`      | `LUMEN_INNER_DISPLAY`      | `auto`                         | Wayland socket of a nested compositor to bridge clipboard from; set to `""` to disable                   |
 | `--ice-servers`        | `LUMEN_ICE_SERVERS`        | `stun:stun.l.google.com:19302` | Comma-separated ICE/STUN server URLs                                                                     |
+| `--ws-default`         | `LUMEN_WS_DEFAULT`         | `false`                        | WebSocket-only transport (no WebRTC/TURN). Default in container images; set to `false` or `0` there to re-enable WebRTC |
 | `--launch`             | `LUMEN_LAUNCH`             |                                | Shell command to launch as a Wayland client once the compositor is ready (e.g. `labwc`, `sway`)          |
 
 #### SSH-only access
@@ -222,9 +224,22 @@ and a US keyboard layout. The capture width and height must both be even.
 This mode does not forward audio, clipboard, or gamepads, create a monitor,
 or resize the host's desktop.
 
+#### Transport: WebRTC and WebSocket
+
+Lumen streams over **WebRTC** by default (SRTP/UDP, with the embedded TURN
+server for NAT traversal). When ICE cannot establish a UDP path — locked-down
+networks, Kubernetes ingress, load balancers that only forward TCP — the browser
+automatically falls back to a **WebSocket media transport**: the same H.264/Opus
+stream and input events, carried over a single TCP connection on port 8080.
+
+With `--ws-default` / `LUMEN_WS_DEFAULT=true`, WebRTC is disabled entirely and
+WebSocket is the only transport: TURN setup is skipped, SDP offers are rejected,
+and `/api/config` advertises `websocket`-only. This is the default in the
+container images; set `LUMEN_WS_DEFAULT=false` to re-enable WebRTC there.
+
 #### TURN Server
 
-Lumen includes an embedded TURN server to relay WebRTC traffic across NAT. It is enabled by default on port 3478.
+Lumen includes an embedded TURN server to relay WebRTC traffic across NAT. It is enabled by default on port 3478 (and skipped entirely in WebSocket-only mode).
 
 | Flag                 | Env                      | Default            | Description                                          |
 | -------------------- | ------------------------ | ------------------ | ---------------------------------------------------- |
@@ -264,7 +279,7 @@ Lumen includes an embedded TURN server to relay WebRTC traffic across NAT. It is
 2. **Audio**: Captures audio samples from PipeWire and encodes them into Opus packets.
 3. **Encoder**: Takes raw frames and produces H.264 bitstream (using VA-API if available).
 4. **Signaling**: The browser connects to the Web Server via WebSocket to exchange SDP offers/answers and ICE candidates.
-5. **WebRTC**: Once the connection is established, H.264 and Opus packets are sent over SRTP. Input events are sent back from the browser via WebRTC Data Channels.
+5. **Media transport**: H.264 and Opus packets are sent over SRTP once the peer connection is established, with input events returning via WebRTC Data Channels. If ICE fails, both move to a WebSocket fallback session on port 8080 instead.
 6. **Input**: The Compositor receives input events and injects them into the virtual keyboard/pointer devices.
 
 The architecture for this application was heavily inspired by the excellent

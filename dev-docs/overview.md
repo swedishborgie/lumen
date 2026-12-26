@@ -21,7 +21,7 @@ Lumen bridges this gap by combining:
 
 1. Start Lumen on a machine with a Wayland-capable display server or in a headless environment.
 2. Open a browser and navigate to the configured address (default: `http://localhost:8080`).
-3. Click **Connect**. The browser exchanges WebRTC signaling over a WebSocket, then begins receiving live H.264 video and Opus audio via SRTP.
+3. Click **Connect**. The browser exchanges WebRTC signaling over a WebSocket, then begins receiving live H.264 video and Opus audio via SRTP. If ICE cannot establish a UDP path, it automatically falls back to the WebSocket media transport.
 4. Interact normally — keyboard input, mouse clicks, scrolling, and clipboard operations all round-trip back to the compositor.
 5. The browser cursor is replaced by the server-side cursor image, keeping the experience native-feeling.
 6. Click **Disconnect** or close the tab to end the session.
@@ -32,6 +32,7 @@ Lumen bridges this gap by combining:
 | ------------------------- | ------------------------------------------------------------------------------------ |
 | **Wayland-native**        | Built on Smithay; no X11 dependency                                                  |
 | **WebRTC streaming**      | H.264 video + Opus audio over SRTP to any WebRTC-capable browser                     |
+| **WebSocket fallback**    | If ICE fails (or with `--ws-default`), media and input move to a WebSocket transport — works through proxies, load balancers, and kubernetes ingress where UDP cannot            |
 | **Hardware acceleration** | Zero-copy VA-API encoding (Intel/AMD) via FFmpeg filter graph                        |
 | **Software fallback**     | Automatic fallback to x264 when GPU acceleration is unavailable                      |
 | **System audio**          | PipeWire virtual sink capture, Opus-encoded, synchronized with video                 |
@@ -103,6 +104,7 @@ All options can be set via CLI flags or environment variables.
 | `--cuda-device`               | `LUMEN_CUDA_DEVICE`               | `0`                            | CUDA device index for NVENC hardware encoding (nvenc feature only); set to empty string to disable NVENC                |
 | `--inner-display`             | `LUMEN_INNER_DISPLAY`             | `auto`                         | Wayland socket of a nested compositor for clipboard bridging; `auto` = scan `$XDG_RUNTIME_DIR`; empty string = disabled |
 | `--ice-servers`               | `LUMEN_ICE_SERVERS`               | `stun:stun.l.google.com:19302` | Comma-separated STUN/TURN server URLs (used only when the embedded TURN server is disabled)                             |
+| `--ws-default`                | `LUMEN_WS_DEFAULT`                | `false`                        | WebSocket-only transport: disable WebRTC/TURN entirely. Default in container images; set to `false`/`0` there to re-enable WebRTC |
 | `--turn-port`                 | `LUMEN_TURN_PORT`                 | `3478`                         | UDP port for the embedded TURN server; set to `0` to disable                                                            |
 | `--turn-external-ip`          | `LUMEN_TURN_EXTERNAL_IP`          | _(auto-detect)_                | Public IP advertised as the TURN relay address; falls back to `127.0.0.1`                                               |
 | `--turn-username`             | `LUMEN_TURN_USERNAME`             | _(auto-generated)_             | TURN credential username                                                                                                |

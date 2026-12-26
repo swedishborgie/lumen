@@ -24,49 +24,6 @@ export const FRAME_VIDEO_DELTA = 2;
 export const FRAME_AUDIO_OPUS = 3;
 
 /**
- * Incremental parser for the binary frame protocol.
- *
- * WebSocket guarantees message framing, so one `push()` of a complete message
- * yields exactly one decoded frame. The buffer exists for robustness: if a
- * partial header (< 5 bytes) ever arrives it is held until the rest does.
- */
-export class FrameParser {
-  #buf = new Uint8Array(0);
-
-  /**
-   * Feed raw bytes; returns every complete message found so far.
-   * @param {Uint8Array} chunk
-   * @returns {Array<{ kind: number, ptsMs: number, payload: Uint8Array }>}
-   */
-  push(chunk) {
-    // Append chunk to buffer.
-    const merged = new Uint8Array(this.#buf.length + chunk.length);
-    merged.set(this.#buf, 0);
-    merged.set(chunk, this.#buf.length);
-    this.#buf = merged;
-
-    const messages = [];
-    let offset = 0;
-    while (this.#buf.length - offset >= 5) {
-      const view = new DataView(this.#buf.buffer, this.#buf.byteOffset + offset);
-      const kind = view.getUint8(0);
-      const ptsMs = view.getUint32(1);
-      // Payload runs to the end of the buffered message (WebSocket framing).
-      messages.push({ kind, ptsMs, payload: this.#buf.slice(offset + 5) });
-      offset = this.#buf.length;
-    }
-    // Keep any trailing partial header for the next push().
-    this.#buf = offset < this.#buf.length ? this.#buf.slice(offset) : new Uint8Array(0);
-    return messages;
-  }
-
-  /** True when a partial header is buffered (incomplete frame). */
-  get incomplete() {
-    return this.#buf.length > 0 && this.#buf.length < 5;
-  }
-}
-
-/**
  * Decode one complete WebSocket binary message into a media event.
  * Returns null for malformed frames (unknown kind, truncated header).
  *
@@ -99,7 +56,10 @@ export function webcodecsConfig(codec) {
   switch ((codec ?? '').toLowerCase()) {
     case 'h264': return { codec: 'avc1.42E01E', mimeType: 'video/mp4; codecs="avc1.42E01E"' };
     case 'hevc': case 'h265': return { codec: 'hvc1.1.6.L93.B0', mimeType: 'video/mp4; codecs="hvc1.1.6.L93.B0"' };
-    case 'vp9':  return { codec: 'vpc1', mimeType: 'video/webm; codecs="vp8"' }; // VP9 in WebM container
+    // VP9 over raw Annex-B-style packets is not what WebCodecs expects (it
+    // wants a VP9-in-WebM/Ogg stream); the string used to say "vp8", which
+    // would misconfigure the decoder. Refuse until real VP9 support lands.
+    case 'vp9':  return null;
     case 'av1':  return { codec: 'av01.0.04M.08', mimeType: 'video/mp4; codecs="av01.0.04M.08"' };
     default:     return null;
   }
@@ -135,6 +95,15 @@ export class WsMediaTransport extends EventTarget {
       this.#socket.addEventListener('error', () => reject(new Error('ws stream error')), { once: true });
     });
     this.#socket.onmessage = (evt) => {
+      // Control-plane JSON arrives as text frames; media as binary.
+      if (typeof evt.data === 'string') {
+        try {
+          this.dispatchEvent(new CustomEvent('control', { detail: JSON.parse(evt.data) }));
+        } catch (err) {
+          log.warn('stream', 'Dropping unparseable control message:', err);
+        }
+        return;
+      }
       const frame = decodeFrame(evt.data);
       if (!frame) {
         log.warn('stream', 'Dropping malformed frame');

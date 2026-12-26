@@ -191,6 +191,8 @@ export class LumenClient extends EventTarget {
   #spacesEnabled = false;
   // WebSocket fallback transport (active only when ICE failed).
   #wsTransport = null;
+  /** Timestamp (ms) of the last throttled keyframe request on the WS socket. */
+  #wsLastKeyframeRequestMs = 0;
   #videoDecoder = null;
   #audioCtx = null;
   #useWsTransport = false;
@@ -201,6 +203,9 @@ export class LumenClient extends EventTarget {
   get dcReadyState()  { return this.#dc?.readyState ?? 'null'; }
   /** True when the WebSocket fallback transport is active. */
   get usingWsTransport() { return this.#useWsTransport; }
+  /** True when the WS-fallback AudioContext exists and is currently running
+   *  (i.e. audio output actually plays). False while suspended or absent. */
+  get wsAudioRunning() { return this.#audioCtx?.state === 'running'; }
   /** @returns {{ codecs: string[], currentCodec: string, fps: number }|null} */
   get capabilities()  { return this.#capabilities; }
   get spacesEnabled() { return this.#spacesEnabled; }
@@ -329,6 +334,7 @@ export class LumenClient extends EventTarget {
         this.#setStatus('Establishing ICE connection\u2026');
       } else if (s === 'failed') {
         // ICE failed: try the WebSocket fallback before giving up.
+        log.info('transport', 'ICE failed — selecting WebSocket fallback transport');
         this.#setStatus('ICE failed \u2014 trying WebSocket fallback\u2026');
         this.#startWsFallback().catch((e) => {
           log.error('ws-fallback', 'Fallback failed:', e);
@@ -374,6 +380,7 @@ export class LumenClient extends EventTarget {
     log.debug('data-channel', "Creating data channel 'input'");
     this.#dc = this.#pc.createDataChannel('input');
     this.#dc.onopen  = () => {
+      log.info('transport', 'WebRTC connected — data channel open, using WebRTC transport');
       log.info('data-channel', 'Data channel opened — connection established');
       this.#setState('connected');
       this.#setStatus('Connected');
@@ -458,10 +465,16 @@ export class LumenClient extends EventTarget {
     this.#wsTransport?.close(); this.#wsTransport = null;
     this.#videoDecoder?.close(); this.#videoDecoder = null;
     this.#audioDecoder?.close(); this.#audioDecoder = null;
+    this.#audioUnlockCleanup?.();
     this.#audioNode?.disconnect(); this.#audioNode = null;
     this.#audioCtx?.close().catch(() => {}); this.#audioCtx = null;
+    const wasWs = this.#useWsTransport;
     this.#useWsTransport = false;
+    if (wasWs) {
+      this.dispatchEvent(new CustomEvent('transportchange', { detail: 'none' }));
+    }
     this.#wsKeyframeSeen = false;
+    this.#wsLastKeyframeRequestMs = 0;
     this.#ws?.close();  this.#ws = null;
     this.#stream  = null;
     this.#sessionId = null;
@@ -557,6 +570,8 @@ export class LumenClient extends EventTarget {
     log.info('ws-fallback', `Stream session ${ready.session_id}; opening ${ready.stream_url}`);
     this.#sessionId = ready.session_id;
     this.#useWsTransport = true;
+    // Notify listeners (the tray indicator) that the active transport changed.
+    this.dispatchEvent(new CustomEvent('transportchange', { detail: 'websocket' }));
 
     // Tear down the failed peer connection; keep the signaling socket.
     this.#pc?.close(); this.#pc = null;
@@ -564,6 +579,12 @@ export class LumenClient extends EventTarget {
 
     const transport = new WsMediaTransport();
     transport.addEventListener('frame', (e) => this.#handleWsFrame(e.detail));
+    // Control-plane messages (cursor, clipboard) arrive as text frames on the
+    // media socket; route them through the same event the data channel uses so
+    // the UI needs no fallback-specific handling.
+    transport.addEventListener('control', (e) => {
+      this.dispatchEvent(new CustomEvent('dcmessage', { detail: e.detail }));
+    });
     transport.addEventListener('closed', () => {
       log.warn('ws-fallback', 'Media stream closed');
       this.disconnect();
@@ -573,6 +594,15 @@ export class LumenClient extends EventTarget {
 
     // Configure the video decoder for the server's current codec.
     const codec = this.#capabilities?.currentCodec ?? 'h264';
+    const cfg = webcodecsConfig(codec);
+    if (!cfg) {
+      // Server is streaming a codec this client cannot decode (e.g. VP9).
+      log.error('ws-fallback', `Unsupported codec for WS fallback: ${codec}`);
+      transport.close();
+      this.#wsTransport = null;
+      this.disconnect();
+      return;
+    }
     this.#videoDecoder = new VideoDecoder({
       output: (frame) => this.#renderWsVideoFrame(frame),
       error: (e) => {
@@ -581,19 +611,61 @@ export class LumenClient extends EventTarget {
         this.#wsTransport?.send({ type: 'keyframe_request' });
       },
     });
-    const cfg = webcodecsConfig(codec);
     this.#videoDecoder.configure({
-      codec: cfg?.codec ?? 'avc1.42E01E',
+      codec: cfg.codec,
       optimizeForLatency: true,
     });
 
     this.#audioCtx = new (window.AudioContext ?? window.webkitAudioContext)();
     this.#setupWsAudioDecoder();
+    // Browsers create AudioContexts suspended until a user gesture. On the
+    // ICE-failure path there may be no activation left, so retry resume() on
+    // every later pointerdown/keydown (capture phase, before the app's own
+    // handlers). The first successful resume flips #audioUnlocked in the UI.
+    this.#installAudioUnlockListener();
     this.#setState('connected');
     this.#setStatus('Connected (WebSocket fallback)');
+    // Announce both tracks so the UI unlocks audio like it does for WebRTC.
     this.dispatchEvent(new CustomEvent('track', { detail: { kind: 'video', id: 'ws-fallback' } }));
+    this.dispatchEvent(new CustomEvent('track', { detail: { kind: 'audio', id: 'ws-fallback-audio' } }));
     log.info('ws-fallback', 'WebSocket media transport active');
   }
+
+  /**
+   * Resume the WS-fallback AudioContext on the next user gesture. Installed
+   * once per fallback session; removed after the context is running.
+   */
+  #installAudioUnlockListener() {
+    const ctx = this.#audioCtx;
+    if (!ctx) return;
+    const tryResume = () => {
+      // resume() returns a promise; ignore rejections (e.g. context closed
+      // by a disconnect racing the gesture).
+      ctx.resume().catch(() => {});
+    };
+    if (ctx.state === 'running') { this.#audioUnlockCleanup?.(); return; }
+    const onGesture = () => {
+      tryResume();
+      // resume() is async: the state may still be 'suspended' right after the
+      // call. Check again on the next microtask so a successful resume removes
+      // the listeners without waiting for another gesture.
+      queueMicrotask(() => {
+        if (ctx.state === 'running' || ctx.state === 'closed') this.#audioUnlockCleanup?.();
+      });
+    };
+    // Capture phase: run before the app's own gesture handlers, and keep
+    // firing until the context actually starts (one gesture may not be
+    // enough if the browser rejects the first resume attempt).
+    window.addEventListener('pointerdown', onGesture, true);
+    window.addEventListener('keydown', onGesture, true);
+    this.#audioUnlockCleanup = () => {
+      window.removeEventListener('pointerdown', onGesture, true);
+      window.removeEventListener('keydown', onGesture, true);
+      this.#audioUnlockCleanup = null;
+    };
+  }
+
+  #audioUnlockCleanup = null;
 
   /**
    * Handle one decoded media frame from the WS stream.
@@ -606,8 +678,14 @@ export class LumenClient extends EventTarget {
     }
     if (!this.#videoDecoder || this.#videoDecoder.state !== 'configured') return;
     // Ask the server for a keyframe when we see a delta before any keyframe.
+    // Throttled to one request per second: without it every delta frame would
+    // fire a request until the first keyframe lands, spamming the socket.
     if (frame.kind !== FRAME_VIDEO_KEY && !this.#wsKeyframeSeen) {
-      this.#wsTransport?.send({ type: 'keyframe_request' });
+      const now = performance.now();
+      if (now - this.#wsLastKeyframeRequestMs >= 1000) {
+        this.#wsLastKeyframeRequestMs = now;
+        this.#wsTransport?.send({ type: 'keyframe_request' });
+      }
       return;
     }
     if (frame.kind === FRAME_VIDEO_KEY) this.#wsKeyframeSeen = true;

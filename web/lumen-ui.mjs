@@ -13,6 +13,7 @@ import { GamepadController } from './ui/gamepad.mjs';
 import { GamepadMapper }     from './ui/gamepad-mapper.mjs';
 import { ResizeManager }     from './ui/resize.mjs';
 import { TouchHandler }      from './ui/touch.mjs';
+import { updateTransportIndicator } from './ui/transport-indicator.mjs';
 import { FloatingKeyboard }  from './ui/keyboard-button.mjs';
 import { PerformanceMonitor } from './lumen-perf.mjs';
 import { ProfileLogger, profileRequested } from './lumen-profile.mjs';
@@ -145,6 +146,7 @@ export class LumenUI {
     this.#resize.bind();
 
     this.#bindClientEvents();
+    this.#bindTransportIndicator();
     this.#bindControlEvents();
     this.#bindFullscreenEvents();
     this.#bindClipboardPanel();
@@ -157,6 +159,27 @@ export class LumenUI {
   }
 
   // ── client event bindings ────────────────────────────────────────────────────
+
+  /**
+   * Read-only transport indicator in the tray. Shows which media transport is
+   * active (WebRTC or the WebSocket fallback); there is no way to change it
+   * from the UI — the client decides after ICE failure.
+   */
+  #bindTransportIndicator() {
+    const row = this.#els.transportRow;
+    if (!row) return;
+    const badge = this.#els.transportValue;
+
+    const update = (transport) => updateTransportIndicator(row, badge, transport);
+
+    this.#client.addEventListener('transportchange', (e) => update(e.detail));
+    // Sync on state changes too: covers reconnects and the initial page load
+    // (the client starts idle with no transport).
+    this.#client.addEventListener('statechange', () => {
+      update(this.#client.usingWsTransport ? 'websocket' : this.#client.state === 'connected' ? 'webrtc' : 'none');
+    });
+    update('none');
+  }
 
   #bindSplashEvents() {
     const { video, splash } = this.#els;
@@ -273,13 +296,23 @@ export class LumenUI {
     if (this.#wsCanvas) return;
     const canvas = document.createElement('canvas');
     canvas.id = 'video-canvas';
-    // Match the video element's layout attributes.
+    // The <video> is styled via the tag selector in style.css, so copy its
+    // class/style attributes and give the canvas an explicit equivalent rule
+    // (see #ensureWsCanvasCss) — otherwise it renders unscaled at intrinsic
+    // resolution with no contain letterboxing.
     for (const attr of ['class', 'style']) {
       if (video.hasAttribute(attr)) canvas.setAttribute(attr, video.getAttribute(attr));
     }
-    canvas.style.display = 'block';
+    this.#ensureWsCanvasCss();
     video.replaceWith(canvas);
     this.#wsCanvas = canvas;
+    // Keyboard listeners live directly on the media element and coordinate
+    // math reads its rect/intrinsic size; retarget every consumer at the
+    // canvas so input, cursor scaling, and resize observation keep working.
+    this.#input.retargetMediaElement(canvas);
+    this.#cursor.retargetMediaElement(canvas);
+    this.#resize.retargetMediaElement(canvas);
+    if (this.#touch) this.#touch.retargetMediaElement(canvas);
 
     const ctx = canvas.getContext('2d');
     if (!ctx) {
@@ -305,6 +338,33 @@ export class LumenUI {
     this.#client.setVideoRenderer(null);
     this.#wsCanvas.replaceWith(video);
     this.#wsCanvas = null;
+    // Point every consumer back at the restored <video> element.
+    this.#input.retargetMediaElement(video);
+    this.#cursor.retargetMediaElement(video);
+    this.#resize.retargetMediaElement(video);
+    if (this.#touch) this.#touch.retargetMediaElement(video);
+  }
+
+  /**
+   * Inject the stylesheet rule for #video-canvas once. The <video> element is
+   * styled via a tag selector, so a canvas swapped into its place would be
+   * unstyled (intrinsic-size pixels, no object-fit:contain letterboxing,
+   * wrong cursor). Mirrors the video rule exactly.
+   */
+  #ensureWsCanvasCss() {
+    if (document.getElementById('lumen-ws-canvas-css')) return;
+    const style = document.createElement('style');
+    style.id = 'lumen-ws-canvas-css';
+    style.textContent =
+      '#video-canvas {\n'
+      + '  width: 100%; height: 100%;\n'
+      + '  display: block;\n'
+      + '  object-fit: contain;\n'
+      + '  background: #000;\n'
+      + '  cursor: none;\n'
+      + '  outline: none;\n'
+      + '}\n';
+    document.head.appendChild(style);
   }
 
   // ── control button bindings ──────────────────────────────────────────────────

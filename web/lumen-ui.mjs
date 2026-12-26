@@ -259,16 +259,18 @@ export class LumenUI {
   }
 
   /**
-   * Wire a VideoFrameRenderer over a canvas that replaces the <video>
-   * element when the WebSocket fallback transport is active. The canvas is
-   * swapped into the video container's DOM position so CSS/layout keep
-   * working unchanged.
+   * Wire a canvas-based frame renderer over the <video> element when the
+   * WebSocket fallback transport is active. The canvas is swapped into the
+   * video's DOM position so CSS/layout keep working unchanged.
+   *
+   * Rendering strategy: draw decoded VideoFrames with `ctx.drawImage(frame)`
+   * (VideoFrame is a CanvasImageSource in all WebCodecs browsers). This
+   * avoids depending on the experimental VideoFrameRenderer global.
+   *
    * @param {HTMLVideoElement} video
    */
   #attachWsRenderer(video) {
-    // VideoFrameRenderer is a global from the browser's frame-rendering API
-    // (Chrome/Edge); guard with typeof so other browsers don't throw.
-    if (this.#wsCanvas || typeof globalThis.VideoFrameRenderer === 'undefined') return;
+    if (this.#wsCanvas) return;
     const canvas = document.createElement('canvas');
     canvas.id = 'video-canvas';
     // Match the video element's layout attributes.
@@ -278,11 +280,23 @@ export class LumenUI {
     canvas.style.display = 'block';
     video.replaceWith(canvas);
     this.#wsCanvas = canvas;
-    try {
-      this.#client.setVideoRenderer(new VideoFrameRenderer(canvas));
-    } catch (e) {
-      console.warn('[lumen] VideoFrameRenderer init failed:', e);
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      console.warn('[lumen] could not get 2d context for WS fallback canvas');
+      return;
     }
+    this.#client.setVideoRenderer({
+      render: (frame) => {
+        // Resize the canvas to match the first frame (and any resolution
+        // change afterwards); drawImage handles scaling.
+        if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+          canvas.width = frame.displayWidth;
+          canvas.height = frame.displayHeight;
+        }
+        ctx.drawImage(frame, 0, 0);
+      },
+    });
   }
 
   /** Remove the WS fallback canvas and restore the <video> element. */

@@ -39,7 +39,7 @@ graph LR
     end
 
     subgraph Browser
-        JS["JavaScript client\n(WebRTC + data channel)"]
+        JS["JavaScript client\n(WebRTC or WebSocket)"]
     end
 
     Compositor -->|"CapturedFrame\n(broadcast channel)"| Encoder
@@ -48,11 +48,16 @@ graph LR
     Compositor -->|"CursorEvent\n(broadcast channel)"| Web
     Compositor -->|"ClipboardEvent\n(broadcast channel)"| Web
     WebRTC <-->|"SRTP (RTP/UDP)\nData Channel"| JS
-    JS <-->|"WebSocket\n(SDP + ICE)"| Web
+    WebRTC -.->|"framed media\n(binary WS, fallback)"| JS
+    JS <-->|"WebSocket\n(SDP + ICE, or ws_transport)"| Web
     Web -->|"InputEvent\n(mpsc channel)"| Compositor
     Web -->|"Resize\n(mpsc channel)"| Compositor
     Web <-->|"Session control"| WebRTC
 ```
+
+The `lumen-webrtc` crate owns both transports: `SessionHandle` abstracts a
+WebRTC session or a WebSocket fallback session, so fan-out and input tasks
+never care which wire a session uses (see [Media Transports](#media-transports)).
 
 ## Threading and Execution Model
 
@@ -192,12 +197,47 @@ sequenceDiagram
 | Resize              | `tokio::mpsc`      | Web server             | Resize coordinator    | `(u32, u32)`         |
 | Compositor commands | `calloop::channel` | Async tasks            | Compositor thread     | `InputEvent`, resize |
 
+## Media Transports
+
+Lumen supports two transports for carrying media and input. Both are owned by
+`lumen-webrtc` and exposed through the same `SessionHandle` interface, so the
+rest of the pipeline (encoder fan-out, audio fan-out, input forwarding) is
+transport-agnostic.
+
+| | **WebRTC** (default) | **WebSocket fallback** |
+| --- | --- | --- |
+| Media | SRTP/UDP (RTP packetized H.264 + Opus) | Binary WebSocket messages (framed Annex-B H.264 + Opus) |
+| Input / control | WebRTC data channel (JSON) | Text frames on the same media socket (JSON) |
+| Setup | SDP offer/answer + ICE over `/ws/signal` | `ws_transport` message over `/ws/signal`, then `/ws/stream/{id}` |
+| NAT traversal | ICE + embedded TURN relay | None needed — plain TCP through proxies/LBs |
+| Backpressure | NACK/retransmit via str0m | Bounded queue (64 msgs); non-keyframe pushes rejected until a keyframe evicts old entries |
+
+**When the fallback is used.** The browser tries WebRTC first. If ICE fails
+(`RTCPeerConnection` reaches `connectionState: 'failed'`), the client sends
+`{"type":"ws_transport"}` on the signaling socket and the server registers a
+pending WebSocket session, replying with `WsTransportReady { session_id,
+stream_url }`. The client opens `/ws/stream/{id}?token=<uuid>` — a single-use
+token because browsers cannot attach auth headers to a WS handshake. Pending
+sessions that are never claimed are reaped after 60 s (`WS_PENDING_SESSION_TTL`).
+
+**WebSocket-only mode.** With `--ws-default` / `LUMEN_WS_DEFAULT=true` the
+server advertises `websocket`-only in `/api/config`, rejects SDP offers, and
+skips TURN setup entirely; the client goes straight to the fallback. This is
+the default in the container images (kubernetes/LB deployments cannot carry
+ICE/UDP); override with `LUMEN_WS_DEFAULT=false` to re-enable WebRTC.
+
+**Peer semantics.** A WebSocket session registers as `WsPending` and does not
+increment `peer_count` until its media socket opens (`claim_ws_session`), so
+the encoder never encodes for a client that never connects. After claiming, it
+behaves like any other peer: keyframes forced on connect and resize, cursor +
+clipboard state replayed at stream open.
+
 ## Key Protocols
 
 | Protocol                  | Layer             | Purpose                                           |
 | ------------------------- | ----------------- | ------------------------------------------------- |
 | **Wayland**               | IPC (Unix socket) | Window manager ↔ application communication        |
-| **WebSocket**             | TCP/HTTP upgrade  | SDP offer/answer and ICE candidate exchange       |
+| **WebSocket**             | TCP/HTTP upgrade  | SDP offer/answer and ICE candidate exchange; media transport in fallback mode |
 | **ICE**                   | UDP               | NAT traversal and peer connectivity establishment |
 | **DTLS**                  | UDP               | Key exchange for SRTP                             |
 | **SRTP**                  | UDP               | Encrypted RTP media transport                     |

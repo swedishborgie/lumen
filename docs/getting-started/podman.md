@@ -130,9 +130,9 @@ podman run --rm -it \
 
 | Port          | Protocol | Purpose                             |
 | ------------- | -------- | ----------------------------------- |
-| `8080`        | TCP      | HTTP server + WebSocket signaling   |
-| `3478`        | UDP      | TURN server (NAT traversal control) |
-| `50000–50010` | UDP      | TURN relay data channels            |
+| `8080`        | TCP      | HTTP server, WebSocket signaling + fallback media stream |
+| `3478`        | UDP      | TURN server (NAT traversal control; WebRTC mode only)    |
+| `50000–50010` | UDP      | TURN relay data channels (WebRTC mode only)              |
 
 The embedded TURN server handles NAT traversal automatically. The browser receives TURN credentials via `/api/config` — no manual configuration is required.
 

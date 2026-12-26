@@ -229,6 +229,14 @@ LUMEN_CONTAINER_CMD=podman cargo test -p lumen-e2e --test e2e -- \
 `--network host` matters: the harness connects to `127.0.0.1:8080` and execs
 side commands (pw-play, fixture event log) into the container.
 
+The suite includes `e2e_ws_fallback_media_stream`, which exercises the
+WebSocket fallback end to end: it negotiates `ws_transport` over the signaling
+socket, verifies the single-use stream token is enforced (connecting without
+it must be rejected), then collects framed media and sends input over
+`/ws/stream/{id}`. Note that container images default to WebSocket-only mode
+(`LUMEN_WS_DEFAULT=1`); pass `-e LUMEN_WS_DEFAULT=false` when a run needs the
+WebRTC path instead.
+
 ### Coverage (unit + e2e)
 
 Unit-test-only coverage is a single alias:
@@ -305,6 +313,17 @@ fresh file) and one `browser-<pid>.jsonl` per connected client.
   Chrome's tiny default window. `LUMEN_RIG_DEBUG=1` adds ICE/connection-state and
   WebSocket close-code probes for diagnosing session teardowns.
 
+- `ws-fallback-probe.mjs` — drives headless Chromium against a running server
+  with WebRTC disabled (or ICE failure patched in) to verify the WebSocket
+  fallback end to end: `ws_transport` negotiation, decodable frames on
+  `/ws/stream/{id}`, and canvas rendering.
+
+  ```bash
+  node scripts/ws-fallback-probe.mjs --url http://localhost:8080 [--port 9334]
+  # Against a ws-default server (transports = ["websocket"]):
+  node scripts/ws-fallback-probe.mjs --url http://localhost:8080 --ws-only
+  ```
+
 - `run-baseline.py` — repeatable measurement entry point. Snapshots trace line
   counts before/after (it never deletes — the daemon's drainer holds open append
   handles), runs the rig, reports the NEW lines, then invokes the analyzer:
@@ -358,8 +377,8 @@ Lumen is a Cargo workspace. All business logic lives in the crates — the main 
 | `lumen-compositor` | `crates/lumen-compositor/` | Wayland compositor, frame capture, input injection |
 | `lumen-audio`      | `crates/lumen-audio/`      | PipeWire capture, Opus encoding                    |
 | `lumen-encode`     | `crates/lumen-encode/`     | H.264 encoding (VA-API + x264 fallback)            |
-| `lumen-webrtc`     | `crates/lumen-webrtc/`     | WebRTC sessions, ICE/SDP, RTP packetization        |
-| `lumen-web`        | `crates/lumen-web/`        | Axum HTTP server, WebSocket signaling              |
+| `lumen-webrtc`     | `crates/lumen-webrtc/`     | WebRTC sessions (ICE/SDP/RTP) + WebSocket fallback sessions |
+| `lumen-web`        | `crates/lumen-web/`        | Axum HTTP server, signaling + WS media endpoint    |
 | `lumen-turn`       | `crates/lumen-turn/`       | Embedded TURN/STUN relay server                    |
 | `lumen-gamepad`    | `crates/lumen-gamepad/`    | Virtual uinput gamepad devices                     |
 | _(browser client)_ | `web/`                     | Vanilla JavaScript; served by `lumen-web`          |

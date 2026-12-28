@@ -202,7 +202,7 @@ jobs:
         uses: ./.github/actions/setup-rust
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
         with:
           # Use the default `docker` driver, not an isolated docker-container
           # builder: the variant images start FROM lumen-builder:latest, which
@@ -609,7 +609,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
         with:
           # Use the default `docker` driver, not an isolated docker-container
           # builder: the variant images start FROM lumen-builder:latest, which

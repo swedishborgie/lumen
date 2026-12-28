@@ -135,7 +135,7 @@ jobs:
         run: npm run coverage:web
 
       - name: Upload browser-client coverage to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           slug: swedishborgie/lumen
@@ -568,7 +568,7 @@ jobs:
           echo "codecov records: $(grep -c '^SF:' codecov-combined.info)"
 
       - name: Upload combined coverage to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           slug: swedishborgie/lumen
